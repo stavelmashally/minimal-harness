@@ -1,0 +1,105 @@
+name: minimal-harness
+
+configs:
+  opensandbox-config:
+    content: |
+      [server]
+      host = "0.0.0.0"
+      port = 8090
+      api_key = "${OPENSANDBOX_API_KEY:-local-dev-key}"
+
+      [proxy]
+      resolve_internal = false
+
+      [runtime]
+      type = "docker"
+      execd_image = "opensandbox/execd:release-1.3.0"
+
+      [docker]
+      network_mode = "bridge"
+      host_ip = "host.docker.internal"
+      port_range_min = 41000
+      port_range_max = 41999
+
+      [ingress]
+      mode = "direct"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: harness
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-harness}
+      POSTGRES_DB: harness
+    ports:
+      - "127.0.0.1:25432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U harness -d harness"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  opensandbox:
+    image: opensandbox/server:release-1.3.0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:28090:8090"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - opensandbox-state:/root/.opensandbox
+    configs:
+      - source: opensandbox-config
+        target: /etc/opensandbox/config.toml
+    environment:
+      SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/health')
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Pulls the sandbox images, so that the first sandbox is not slow.
+  # The sandbox image must match `sandbox.image` in harness.config.ts.
+  sandbox-images:
+    image: docker:29-cli
+    restart: "no"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    entrypoint: ["sh", "-c"]
+    command: ["docker pull opensandbox/execd:release-1.3.0 && docker pull ubuntu:24.04"]
+
+  jaeger:
+    image: jaegertracing/jaeger:2.17.0
+    ports:
+      - "127.0.0.1:26686:16686"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:13133/status || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  harness:
+    build: .
+    profiles: ["cli"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      opensandbox: { condition: service_healthy }
+      jaeger: { condition: service_healthy }
+      sandbox-images: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: postgres://harness:${POSTGRES_PASSWORD:-harness}@postgres:5432/harness
+      OPENSANDBOX_DOMAIN: opensandbox:8090
+      OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:-local-dev-key}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      HARNESS_CONFIG: ${HARNESS_CONFIG:-}
+
+volumes:
+  postgres-data:
+  opensandbox-state:

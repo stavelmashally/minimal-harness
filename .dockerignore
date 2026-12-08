@@ -1,0 +1,10 @@
+.git
+.github
+.scratch
+.env
+.env.*
+!.env.example
+node_modules
+docs
+test
+*.md
