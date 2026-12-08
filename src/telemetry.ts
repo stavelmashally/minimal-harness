@@ -9,6 +9,7 @@ import {
   type Context,
   type Histogram,
   type Span,
+  type SpanStatus,
   type Tracer,
 } from "@opentelemetry/api";
 import { OTLPMetricExporter as JsonMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
@@ -23,6 +24,7 @@ import type { Serialized } from "@langchain/core/load/serializable";
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatGeneration, LLMResult } from "@langchain/core/outputs";
 import { ConfigError } from "./config.ts";
+import { executeStateOf } from "./process-manager.ts";
 import type { RunOutcome, ThreadId } from "./types.ts";
 
 /**
@@ -55,8 +57,11 @@ export const GENAI = {
     systemInstructions: "gen_ai.system_instructions",
     toolCallArguments: "gen_ai.tool.call.arguments",
     toolCallResult: "gen_ai.tool.call.result",
-    // Not in the conventions. The state of a run, for a reader who filters on it.
+    // Not in the conventions. The state of a run and of an `execute` call, for a reader who
+    // filters on them. None of them holds content.
     runOutcome: "minimal_harness.run.outcome",
+    executeExitCode: "minimal_harness.execute.exit_code",
+    executeBackground: "minimal_harness.execute.background",
   },
   metric: {
     inputTokens: "gen_ai.client.inference.operation.input_tokens",
@@ -139,10 +144,28 @@ interface Active {
 
 let active: Active | undefined;
 
+const SIGNALS = ["SIGINT", "SIGTERM"] as const;
+const signalHandlers = new Map<NodeJS.Signals, () => void>();
+
 const seconds = (startedAt: number): number => (performance.now() - startedAt) / 1000;
 
 const errorTypeOf = (error: unknown): string =>
   error instanceof Error && error.constructor.name !== "Error" ? error.constructor.name : "_OTHER";
+
+/**
+ * The status of a failed span. The text of an error can hold command output, prompt text and
+ * internal addresses, so it goes into the span only when content capture is on. Otherwise the
+ * status says "error" and `error.type` names the class.
+ */
+const errorStatus = (captureContent: boolean, message: string): SpanStatus =>
+  captureContent ? { code: SpanStatusCode.ERROR, message } : { code: SpanStatusCode.ERROR };
+
+/** The error of a run that a signal ended. */
+class RunInterrupted extends Error {
+  constructor(signal: NodeJS.Signals) {
+    super(`The run was interrupted by ${signal}.`);
+  }
+}
 
 function warnOnce(): () => void {
   let warned = false;
@@ -157,6 +180,7 @@ function warnOnce(): () => void {
 export function startTelemetry(env: NodeJS.ProcessEnv = process.env): void {
   const config = readTelemetryConfig(env);
   if (!config.traces && !config.metrics) return;
+  endOnSignals();
 
   const warn = warnOnce();
   diag.setLogger(
@@ -219,6 +243,7 @@ export function startTelemetry(env: NodeJS.ProcessEnv = process.env): void {
       runDuration: histogram(GENAI.metric.runDuration, GENAI.unit.seconds, GENAI.runBuckets),
     },
     async shutdown() {
+      removeSignalHandlers();
       const flushed = Promise.all([tracerProvider.shutdown(), meterProvider.shutdown()]).then(
         () => true,
         () => true,
@@ -229,6 +254,27 @@ export function startTelemetry(env: NodeJS.ProcessEnv = process.env): void {
       return Promise.race([flushed, bound]);
     },
   };
+}
+
+function removeSignalHandlers(): void {
+  for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler);
+  signalHandlers.clear();
+}
+
+/**
+ * Ctrl-C or SIGTERM ends the process before the run ends, and the trace would be lost. Close
+ * the open runs as errors, send them within the usual bound, then give the signal back to
+ * the process, so that it ends as it would have without telemetry.
+ */
+function endOnSignals(): void {
+  for (const signal of SIGNALS) {
+    const handler = (): void => {
+      for (const runTrace of openTraces) runTrace.end("failed", new RunInterrupted(signal));
+      void shutdownTelemetry().then(() => process.kill(process.pid, signal));
+    };
+    signalHandlers.set(signal, handler);
+    process.once(signal, handler);
+  }
 }
 
 /**
@@ -250,6 +296,9 @@ export interface RunTrace {
 
 const NO_TRACE: RunTrace = { callbacks: [], end: () => {} };
 
+/** The run traces that are still open, so a signal can end them. */
+const openTraces = new Set<RunTrace>();
+
 /** Open the trace of one run. The thread ID is the conversation ID on every span. */
 export function startRunTrace(threadId: ThreadId): RunTrace {
   if (!active) return NO_TRACE;
@@ -260,28 +309,29 @@ export function startRunTrace(threadId: ThreadId): RunTrace {
     kind: SpanKind.INTERNAL,
     attributes: { ...base, [GENAI.attr.operationName]: GENAI.operation.invokeAgent },
   });
+  const handler = new GenAiCallbackHandler(
+    instruments,
+    captureContent,
+    base,
+    trace.setSpan(ROOT_CONTEXT, span),
+  );
   let ended = false;
-  return {
-    callbacks: [
-      new GenAiCallbackHandler(
-        instruments,
-        captureContent,
-        base,
-        trace.setSpan(ROOT_CONTEXT, span),
-      ),
-    ],
+  const runTrace: RunTrace = {
+    callbacks: [handler],
     end(outcome, error) {
       if (ended) return;
       ended = true;
+      openTraces.delete(runTrace);
+      // A call that was still going when the run ended (a signal) closes as an error too.
+      handler.endPending(error ?? new Error(outcome));
       const failed = outcome !== "completed";
       const errorType = failed ? errorTypeOf(error) : undefined;
       span.setAttribute(GENAI.attr.runOutcome, outcome);
       if (errorType) span.setAttribute(GENAI.attr.errorType, errorType);
       if (failed) {
-        span.setStatus({
-          code: SpanStatusCode.ERROR,
-          message: error instanceof Error ? error.message : outcome,
-        });
+        span.setStatus(
+          errorStatus(captureContent, error instanceof Error ? error.message : outcome),
+        );
       }
       span.end();
       instruments.runDuration.record(seconds(startedAt), {
@@ -290,10 +340,13 @@ export function startRunTrace(threadId: ThreadId): RunTrace {
       });
     },
   };
+  openTraces.add(runTrace);
+  return runTrace;
 }
 
 interface Pending {
   readonly span: Span;
+  readonly toolName?: string;
   readonly startedAt: number;
   readonly metricAttributes: Attributes;
 }
@@ -444,7 +497,25 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
 
   override handleLLMError(error: Error, runId: string): void {
     const entry = this.take(runId);
-    if (entry) this.fail(entry, error, this.instruments.inferenceDuration);
+    if (!entry) return;
+    // A call that failed used no tokens that we know of. The conventions say to record 0.
+    const attributes = { ...entry.metricAttributes, [GENAI.attr.errorType]: errorTypeOf(error) };
+    this.instruments.inputTokens.record(0, attributes);
+    this.instruments.outputTokens.record(0, attributes);
+    this.fail(entry, error, this.instruments.inferenceDuration);
+  }
+
+  /** Close the calls that never ended. Only a signal leaves any. */
+  endPending(error: unknown): void {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    for (const [runId, entry] of this.pending) {
+      this.pending.delete(runId);
+      this.fail(
+        entry,
+        failure,
+        entry.toolName ? this.instruments.toolDuration : this.instruments.inferenceDuration,
+      );
+    }
   }
 
   override handleToolStart(
@@ -473,6 +544,7 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
     if (this.captureContent) span.setAttribute(GENAI.attr.toolCallArguments, input);
     this.pending.set(runId, {
       span,
+      toolName: name,
       startedAt: performance.now(),
       metricAttributes: {
         [GENAI.attr.operationName]: GENAI.operation.executeTool,
@@ -484,9 +556,13 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
   override handleToolEnd(output: unknown, runId: string): void {
     const entry = this.take(runId);
     if (!entry) return;
-    if (this.captureContent) {
-      const text = typeof output === "string" ? output : ((output as BaseMessage)?.text ?? "");
-      entry.span.setAttribute(GENAI.attr.toolCallResult, text);
+    const text = typeof output === "string" ? output : ((output as BaseMessage)?.text ?? "");
+    if (this.captureContent) entry.span.setAttribute(GENAI.attr.toolCallResult, text);
+    if (entry.toolName === "execute") {
+      // The result state of a command, with no content. A non-zero exit code is a normal result.
+      const { exitCode, background } = executeStateOf(text);
+      if (exitCode !== undefined) entry.span.setAttribute(GENAI.attr.executeExitCode, exitCode);
+      entry.span.setAttribute(GENAI.attr.executeBackground, background);
     }
     this.finish(entry, this.instruments.toolDuration);
   }
@@ -510,7 +586,7 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
   private fail(entry: Pending, error: Error, duration: Histogram): void {
     const errorType = errorTypeOf(error);
     entry.span.setAttribute(GENAI.attr.errorType, errorType);
-    entry.span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+    entry.span.setStatus(errorStatus(this.captureContent, error.message));
     entry.span.end();
     duration.record(seconds(entry.startedAt), {
       ...entry.metricAttributes,

@@ -113,9 +113,11 @@ To use another backend, set these variables in `.env`:
 - `OTEL_EXPORTER_OTLP_ENDPOINT` is the OTLP/HTTP address of the backend, for example `http://collector:4318`. The standard per-signal variables (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`) work too. The protocol is `http/protobuf`, or `http/json` with `OTEL_EXPORTER_OTLP_PROTOCOL`.
 - `OTEL_METRICS_EXPORTER=otlp` turns metrics on in Compose.
 
-With no endpoint set, the harness sends nothing. If the endpoint is not reachable, the run is not affected. The CLI waits at most 3 seconds at the end to send the last data, and prints one warning line.
+With no endpoint set, the harness sends nothing. If the endpoint is not reachable, the run is not affected. The CLI waits at most 3 seconds at the end to send the last data, and prints one warning line. Ctrl-C or `SIGTERM` closes the open spans as errors (`error.type` is `RunInterrupted`), sends them within the same 3 seconds, and then ends the process by the signal.
 
-Prompts, commands, output and tool arguments are not in the spans. Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add them. The harness does not send content as events, so `EVENT_ONLY` and `SPAN_AND_EVENT` are a configuration error.
+By default a span holds only names, IDs, numbers and states: the operation, the provider, the request and response model, the tool name, the tool type and the tool call ID, the thread ID, the finish reasons, the token counts (including the cache token counts, when the provider reports them), the run state (`minimal_harness.run.outcome`) and `error.type`. A span of `execute` also has `minimal_harness.execute.exit_code` and `minimal_harness.execute.background`, which say how the command ended and whether it went to the background. A failed span has the status "error" with no message, because the text of an error can hold command output, prompt text and addresses. The resource has `service.name` only. The spans have no events.
+
+Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: the prompts and system instructions, the replies of the model, the arguments and the result of each tool call (the command and its output for `execute`, the code for `eval`), and the text of errors as the status message. The harness does not send content as events, so `EVENT_ONLY` and `SPAN_AND_EVENT` are a configuration error.
 
 ### Configuration
 

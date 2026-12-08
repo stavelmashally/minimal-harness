@@ -17,6 +17,7 @@ interface JsonSpan {
   kind: number;
   status?: { code?: number; message?: string };
   attributes?: { key: string; value: AnyValue }[];
+  events?: { name: string }[];
 }
 
 export interface Span {
@@ -26,6 +27,10 @@ export interface Span {
   name: string;
   kind: "INTERNAL" | "CLIENT";
   error: boolean;
+  /** The message of the status. A span with no message has `undefined`. */
+  statusMessage: string | undefined;
+  /** The names of the span events. */
+  events: string[];
   attributes: Record<string, string | number | boolean | string[]>;
 }
 
@@ -57,13 +62,19 @@ export class OtlpReceiver {
   readonly spans: Span[] = [];
   readonly metrics: Metric[] = [];
   readonly requests: Request[] = [];
+  /** The body of every request, as text. A test that looks for a leak searches all of it. */
+  readonly payloads: string[] = [];
   private readonly server: Server;
 
   private constructor(server: Server) {
     this.server = server;
   }
 
-  static async start(): Promise<OtlpReceiver> {
+  /**
+   * With no port, a free port on 127.0.0.1. With a port, that port on every interface, which
+   * includes `localhost`, so a test can listen where the exporters send by default (4318).
+   */
+  static async start(port?: number): Promise<OtlpReceiver> {
     let receiver: OtlpReceiver;
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -71,14 +82,18 @@ export class OtlpReceiver {
       request.on("end", () => {
         const contentType = request.headers["content-type"] ?? "";
         receiver.requests.push({ path: request.url ?? "", contentType });
-        if (contentType.includes("json")) {
-          receiver.accept(request.url ?? "", JSON.parse(Buffer.concat(chunks).toString("utf8")));
-        }
+        const body = Buffer.concat(chunks).toString("utf8");
+        receiver.payloads.push(body);
+        if (contentType.includes("json")) receiver.accept(request.url ?? "", JSON.parse(body));
         response.writeHead(200, { "content-type": "application/json" }).end("{}");
       });
     });
     receiver = new OtlpReceiver(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      if (port === undefined) server.listen(0, "127.0.0.1", resolve);
+      else server.listen(port, resolve);
+    });
     return receiver;
   }
 
@@ -103,6 +118,8 @@ export class OtlpReceiver {
               name: span.name,
               kind: KINDS[span.kind] ?? "INTERNAL",
               error: span.status?.code === 2,
+              statusMessage: span.status?.message || undefined,
+              events: (span.events ?? []).map((event) => event.name),
               attributes: attributesOf(span.attributes),
             });
           }

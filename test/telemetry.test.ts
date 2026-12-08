@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { runCli, startCli, type CliOptions } from "./helpers/cli.ts";
 import { OtlpReceiver, type Span } from "./helpers/otlp.ts";
-import { destroyTrackedSandboxes, destroySandboxOf } from "./helpers/services.ts";
+import { destroyTrackedSandboxes, destroySandboxOf, sandboxIdOf } from "./helpers/services.ts";
 
 after(destroyTrackedSandboxes);
 
@@ -30,6 +30,34 @@ const twoStepScript: CliOptions["script"] = [
 
 const only = (spans: Span[], prefix: string): Span[] =>
   spans.filter((span) => span.name === prefix || span.name.startsWith(`${prefix} `));
+
+/**
+ * A run with a failing tool call and a failing model call. The sandbox is destroyed during
+ * `sleep 60`, so the tool call throws. Then the model call fails on all 3 attempts.
+ */
+async function runWithFailures(env: Record<string, string>) {
+  const cli = startCli(["run", "a private prompt"], {
+    script: [
+      { toolCalls: [{ name: "execute", args: { command: "sleep 60" } }] },
+      { text: "Unreachable.", failTimes: 3 },
+    ],
+    yieldSeconds: 30,
+    env,
+  });
+  for (let waited = 0; !/^\$ sleep 60$/m.test(cli.output()); waited += 100) {
+    assert.ok(waited < 240_000, "the command did not start");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const threadId = /^thread: (\S+)$/m.exec(cli.output())?.[1];
+  assert.ok(threadId);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const sandboxId = await sandboxIdOf(threadId);
+  await destroySandboxOf(threadId);
+  const result = await cli.result;
+  assert.equal(result.exitCode, 1, result.stderr);
+  assert.match(result.stderr, /fails on purpose/, "the model call failed");
+  return { threadId, sandboxId };
+}
 
 describe("telemetry", () => {
   test("a run is one trace with a span for the run, each model call and each execute call", async () => {
@@ -96,6 +124,38 @@ describe("telemetry", () => {
     assert.equal(tool?.error, false);
   });
 
+  test("an execute span has the exit code and whether the command went to the background", async () => {
+    const result = await runCli(["run", "three commands"], {
+      script: [
+        { toolCalls: [{ name: "execute", args: { command: COMMAND } }] },
+        { toolCalls: [{ name: "execute", args: { command: "true" } }] },
+        { toolCalls: [{ name: "execute", args: { command: "sleep 30" } }] },
+        { text: "Done." },
+      ],
+      yieldSeconds: 2,
+      env: toTelemetry(),
+    });
+    assert.equal(result.exitCode, 0, result.stderr);
+
+    const callId = (span: Span): string => String(span.attributes["gen_ai.tool.call.id"]);
+    const tools = only(receiver.spans, "execute_tool").sort((a, b) =>
+      callId(a).localeCompare(callId(b)),
+    );
+    assert.equal(tools.length, 3);
+    assert.deepEqual(
+      tools.map((tool) => [
+        tool.attributes["minimal_harness.execute.exit_code"],
+        tool.attributes["minimal_harness.execute.background"],
+        tool.error,
+      ]),
+      [
+        [7, false, false],
+        [0, false, false],
+        [undefined, true, false],
+      ],
+    );
+  });
+
   test("the metrics have the token counts and the durations", async () => {
     const result = await runCli(["run", "run a command"], {
       script: twoStepScript,
@@ -150,9 +210,10 @@ describe("telemetry", () => {
     });
     assert.equal(result.exitCode, 0, result.stderr);
 
-    const everything = JSON.stringify(receiver.spans);
+    const everything = receiver.payloads.join("\n");
+    assert.ok(everything.includes("minimal-harness"), "the receiver kept the whole payload");
     for (const secret of ["a private prompt", "secret-output", COMMAND, "I run a command."]) {
-      assert.ok(!everything.includes(secret), `${secret} is in the spans`);
+      assert.ok(!everything.includes(secret), `${secret} is in the payload`);
     }
     for (const span of receiver.spans) {
       for (const key of Object.keys(span.attributes)) {
@@ -161,6 +222,74 @@ describe("telemetry", () => {
           /input\.messages|output\.messages|system_instructions|tool\.call\.(arguments|result)/,
         );
       }
+    }
+  });
+
+  test("errors carry no text by default: not in a status, an event or any other field", async () => {
+    const { sandboxId } = await runWithFailures(toTelemetry());
+
+    const everything = receiver.payloads.join("\n");
+    for (const leak of [
+      "a private prompt",
+      "sleep 60",
+      "fails on purpose",
+      "execute failed",
+      sandboxId,
+      "not found",
+      "localhost",
+    ]) {
+      assert.ok(
+        !everything.toLowerCase().includes(leak.toLowerCase()),
+        `${leak} is in the payload`,
+      );
+    }
+    const failed = receiver.spans.filter((span) => span.error);
+    for (const name of ["invoke_agent", "chat", "execute_tool"]) {
+      assert.ok(
+        failed.some((span) => only([span], name).length === 1),
+        `a failed ${name} span exists`,
+      );
+    }
+    for (const span of receiver.spans) {
+      assert.equal(span.statusMessage, undefined, `${span.name} has a status message`);
+      assert.deepEqual(span.events, [], `${span.name} has events`);
+    }
+    for (const span of failed) assert.ok(span.attributes["error.type"], `${span.name}: error.type`);
+  });
+
+  test("SPAN_ONLY puts the error text in the status", async () => {
+    await runWithFailures(toTelemetry({ OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: "SPAN_ONLY" }));
+
+    const messages = receiver.spans.filter((span) => span.error).map((span) => span.statusMessage);
+    assert.ok(messages.length >= 3);
+    assert.ok(
+      messages.every((message) => message),
+      "every failed span has a message",
+    );
+    assert.ok(messages.some((message) => /fails on purpose/.test(message ?? "")));
+  });
+
+  test("a model call that fails records 0 tokens, with the error type", async () => {
+    await runWithFailures(toTelemetry());
+
+    for (const name of [
+      "gen_ai.client.inference.operation.input_tokens",
+      "gen_ai.client.inference.operation.output_tokens",
+    ]) {
+      const failed = receiver.metrics
+        .filter((metric) => metric.name === name)
+        .flatMap((metric) => metric.points)
+        .filter((point) => point.attributes["error.type"]);
+      assert.equal(
+        failed.reduce((sum, point) => sum + point.count, 0),
+        3,
+        `${name}: one point for each failed attempt`,
+      );
+      assert.equal(
+        failed.reduce((sum, point) => sum + point.sum, 0),
+        0,
+        name,
+      );
     }
   });
 
@@ -244,8 +373,96 @@ describe("telemetry", () => {
 
     const [run] = only(receiver.spans, "invoke_agent");
     assert.equal(run?.error, true);
-    assert.equal(run?.attributes["error.type"], "GraphRecursionError");
+    assert.equal(run?.attributes["error.type"], "ModelCallLimitMiddlewareError");
     assert.equal(run?.attributes["minimal_harness.run.outcome"], "stopped_at_limit");
+  });
+
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    test(`${signal} ends the run span and sends the trace`, async () => {
+      const cli = startCli(["run", "run a long command"], {
+        script: [
+          { toolCalls: [{ name: "execute", args: { command: "sleep 60" } }] },
+          { text: "Unreachable." },
+        ],
+        yieldSeconds: 30,
+        env: toTelemetry(),
+      });
+      for (let waited = 0; !/^\$ sleep 60$/m.test(cli.output()); waited += 100) {
+        assert.ok(waited < 240_000, "the command did not start");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const startedAt = Date.now();
+      cli.child.kill(signal);
+      const result = await cli.result;
+
+      assert.equal(result.signal, signal, "the signal still ends the process");
+      assert.ok(Date.now() - startedAt < 10_000);
+      assert.equal(new Set(receiver.spans.map((span) => span.traceId)).size, 1);
+      const [run] = only(receiver.spans, "invoke_agent");
+      assert.equal(run?.error, true);
+      assert.equal(run?.attributes["minimal_harness.run.outcome"], "failed");
+      assert.equal(run?.attributes["error.type"], "RunInterrupted");
+      assert.equal(run?.attributes["gen_ai.conversation.id"], result.threadId);
+      const [tool] = only(receiver.spans, "execute_tool");
+      assert.equal(tool?.error, true, "the call in progress ends as an error");
+      assert.equal(only(receiver.spans, "chat").length, 1);
+    });
+  }
+
+  test("a run on a continued thread is its own trace with the same conversation ID", async () => {
+    const first = await runCli(["run", "run a command"], {
+      script: twoStepScript,
+      env: toTelemetry(),
+    });
+    assert.equal(first.exitCode, 0, first.stderr);
+    assert.ok(first.threadId);
+    const firstTrace = new Set(receiver.spans.map((span) => span.traceId));
+
+    const second = await runCli(["run", "again", "--thread", first.threadId], {
+      script: [...twoStepScript, { text: "Done again." }],
+      env: toTelemetry(),
+    });
+    assert.equal(second.exitCode, 0, second.stderr);
+    assert.equal(second.threadId, first.threadId);
+
+    const later = receiver.spans.filter((span) => !firstTrace.has(span.traceId));
+    assert.equal(firstTrace.size, 1);
+    assert.equal(new Set(later.map((span) => span.traceId)).size, 1);
+    assert.equal(only(later, "invoke_agent").length, 1);
+    assert.equal(only(later, "chat").length, 1);
+    for (const span of receiver.spans) {
+      assert.equal(span.attributes["gen_ai.conversation.id"], first.threadId);
+    }
+  });
+
+  test("a model call that is tried again has one chat span for each attempt", async () => {
+    const result = await runCli(["run", "survive a fault"], {
+      script: [{ text: "Done.", failTimes: 2 }],
+      env: toTelemetry(),
+    });
+    assert.equal(result.exitCode, 0, result.stderr);
+
+    const chats = only(receiver.spans, "chat");
+    assert.deepEqual(
+      chats.map((span) => span.error),
+      [true, true, false],
+    );
+    assert.equal(only(receiver.spans, "invoke_agent")[0]?.error, false);
+  });
+
+  test("an eval call is an execute_tool eval span", async () => {
+    const result = await runCli(["run", "compute"], {
+      script: [{ toolCalls: [{ name: "eval", args: { code: "21 * 2" } }] }, { text: "Done." }],
+      env: toTelemetry(),
+    });
+    assert.equal(result.exitCode, 0, result.stderr);
+
+    const [tool] = only(receiver.spans, "execute_tool");
+    assert.equal(tool?.name, "execute_tool eval");
+    assert.equal(tool?.attributes["gen_ai.tool.name"], "eval");
+    assert.equal(tool?.error, false);
+    assert.ok(!receiver.payloads.join("\n").includes("21 * 2"), "the code is not in the spans");
   });
 
   test("the default protocol is protobuf", async () => {
@@ -277,11 +494,19 @@ describe("telemetry", () => {
     assert.equal(result.stderr, "");
   });
 
-  test("with no endpoint nothing is sent and the run completes", async () => {
-    const result = await runCli(["run", "run a command"], { script: twoStepScript });
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.equal(result.stderr, "");
-    assert.equal(receiver.requests.length, 0);
+  test("with no endpoint nothing is sent, not even to the default OTLP address", async (t) => {
+    // The exporters send to localhost:4318 when nothing else is set. Listen there, so that a
+    // harness that turned telemetry on without an endpoint would be caught.
+    const standard = await OtlpReceiver.start(4318).catch(() => undefined);
+    if (!standard) return t.skip("port 4318 is in use on this host");
+    try {
+      const result = await runCli(["run", "run a command"], { script: twoStepScript });
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.equal(result.stderr, "");
+      assert.deepEqual(standard.requests, []);
+    } finally {
+      await standard.stop();
+    }
   });
 
   test("an endpoint that is not reachable does not fail the run or delay the exit", async () => {
