@@ -208,6 +208,8 @@ describe("gateway tools in eval code", () => {
         one: await tools.describe("docs", "add"),
         all: (await tools.describe("docs")).split("\\n\\n").length,
         notes: await tools.describe("notes"),
+        undefinedTool: (await tools.describe("docs", undefined)) === (await tools.describe("docs")),
+        nullTool: (await tools.describe("docs", null)) === (await tools.describe("docs")),
       })`),
       { text: "Done." },
     ]);
@@ -219,6 +221,34 @@ describe("gateway tools in eval code", () => {
     assert.match(result.stdout, /Promise<\{\\n {2}sum: number;/);
     assert.match(result.stdout, /"all":6/, "one signature for each permitted tool");
     assert.match(result.stdout, /tools\.notes\.ping\(args\?: \{\}\): Promise<string>;/);
+    assert.match(result.stdout, /"undefinedTool":true,"nullTool":true/);
+  });
+
+  test("a hostile input schema cannot hold the harness: the call fails, describe ends, and the run continues", async () => {
+    const started = Date.now();
+    const result = await runWithTools(
+      [
+        evalStep(`({
+          call: await tools.docs.match({ s: "a".repeat(33) + "!" }).catch((e) => String(e.message)),
+          normal: await tools.docs.match({ s: "aaa" }),
+          describe: await tools.describe("docs", "nested"),
+        })`),
+        evalStep("1 + 1"),
+        { text: "Done." },
+      ],
+      {
+        toolServers: toolServers({ tools: ["match", "nested"] }),
+        evalTimeoutSeconds: 5,
+        timeoutMs: 60_000,
+      },
+    );
+
+    assertCompleted(result);
+    assert.match(result.stdout, /could not be checked against its input schema/);
+    assert.match(result.stdout, /"normal":"matched"/, "a normal pattern still validates");
+    assert.match(result.stdout, /args\?: unknown \/\* the schema is too large to show \*\//);
+    assert.match(result.stdout, /^2$/m);
+    assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms`);
   });
 
   test("a tool server that is down gives a clear error and the run continues", async () => {
@@ -262,12 +292,12 @@ describe("gateway tools in eval code", () => {
         evalStep('await tools.docs.echo({ text: "x" }).catch((e) => String(e.message))'),
         { text: "Done." },
       ],
-      { env: { TEST_DOCS_TOKEN: "not-the-token", TEST_NOTES_TOKEN: NOTES_TOKEN } },
+      { env: { TEST_DOCS_TOKEN: "not-the-right-token", TEST_NOTES_TOKEN: NOTES_TOKEN } },
     );
 
     assertCompleted(result);
     assert.match(result.stdout, /The tool server "docs" is not available/);
-    assert.ok(!result.stdout.includes("not-the-token"));
+    assert.ok(!result.stdout.includes("not-the-right-token"));
   });
 
   test("a tool server that answers too slowly gives a clear error and the run continues", async () => {
@@ -298,7 +328,7 @@ describe("gateway tools in eval code", () => {
     assert.ok(Date.now() - started < 20_000, "the CLI did not wait for the slow tool server");
     const [row] = await callsOf(result.threadId!);
     assert.equal(row.tool, "slow");
-    assert.equal(row.state, "failed", "the stopped call has an end state");
+    assert.equal(row.state, "unknown", "the stopped call went out, and its result is unknown");
     assert.ok(row.ended_at);
   });
 
@@ -339,8 +369,11 @@ describe("gateway tools in eval code", () => {
 
     assertCompleted(result);
     assert.match(result.stdout, /^300$/m);
-    assert.match(result.stdout, /1000/, "the error names the limit");
-    assert.match(result.stdout, /PTCCallBudgetExceeded|budget|limit/i);
+    assert.match(
+      result.stdout,
+      /One eval call can make at most 1000 calls to tools and the other bindings, so tools\.docs\.echo was not called\./,
+    );
+    assert.doesNotMatch(result.stdout, /PTC|host_call/, "the error names no internals");
   });
 
   test("a bad tool server setting is a configuration error", async () => {
@@ -358,6 +391,20 @@ describe("gateway tools in eval code", () => {
     await bad({ url: "ftp://example.com" }, /toolServers\.0\.url/);
     await bad({ description: "two\nlines" }, /toolServers\.0\.description: must be one line/);
     await bad({ tokenEnv: undefined }, /toolServers\.0\.tokenEnv/);
+    await bad(
+      { url: "http://user:pw@127.0.0.1:1/mcp" },
+      /toolServers\.0\.url: must not hold a user name or password/,
+    );
+  });
+
+  test("a token shorter than 16 characters is a configuration error", async () => {
+    const result = await runWithTools([{ text: "Done." }], {
+      env: { TEST_DOCS_TOKEN: "short-token", TEST_NOTES_TOKEN: NOTES_TOKEN },
+    });
+
+    assert.equal(result.exitCode, 2, result.stdout);
+    assert.match(result.stderr, /The token in TEST_DOCS_TOKEN is shorter than 16 characters/);
+    assert.ok(!result.stderr.includes("short-token"));
   });
 
   test("two tool servers with one name are a configuration error", async () => {
@@ -379,7 +426,7 @@ describe("gateway tools in eval code", () => {
 });
 
 describe("call records", () => {
-  test("each call has a row with its server, tool, start, end and result state", async () => {
+  test("each call that went out has a row with its server, tool, start, end and result state", async () => {
     const result = await runWithTools([
       evalStep(`
         await tools.docs.echo({ text: "private-argument" });
@@ -397,7 +444,6 @@ describe("call records", () => {
       [
         ["docs", "echo", "succeeded", "call_0_0"],
         ["docs", "fail", "failed", "call_0_0"],
-        ["docs", "echo", "failed", "call_0_0"],
         ["notes", "ping", "succeeded", "call_0_0"],
         ["docs", "add", "succeeded", "call_1_0"],
       ],
@@ -410,6 +456,40 @@ describe("call records", () => {
     assert.ok(!text.includes("private-argument"), "no argument in a record");
     assert.ok(!text.includes("echo: "), "no result in a record");
     assert.ok(!text.includes(DOCS_TOKEN) && !text.includes(NOTES_TOKEN));
+  });
+
+  test("Postgres closing the connections of a run does not crash the harness, and the call keeps its row", async () => {
+    // PGAPPNAME marks the connections of this CLI, so the test closes no connection of another process.
+    const appName = `harness-test-${randomUUID()}`;
+    const watched = await startTestToolServer({ token: DOCS_TOKEN, name: "docs" });
+    try {
+      const cli = startCli(["run", "start a slow call"], {
+        toolServers: toolServers({ url: watched.url }),
+        env: { ...tokens, PGAPPNAME: appName },
+        script: [evalStep("await tools.docs.slow({ ms: 3000 })"), { text: "Done." }],
+        timeoutMs: 120_000,
+      });
+      let ended: CliResult | undefined;
+      void cli.result.then((result) => (ended = result));
+      await waitFor(
+        () => watched.toolCalls().some((call) => call.tool === "slow"),
+        () => ended && `The CLI ended before the call arrived.\n${ended.stdout}\n${ended.stderr}`,
+      );
+      const { rowCount } = await pool.query(
+        "select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1",
+        [appName],
+      );
+      assert.ok(rowCount && rowCount > 0, "the CLI had connections to close");
+      const result = await cli.result;
+
+      assert.doesNotMatch(result.stderr, /Unhandled 'error' event|terminating connection/);
+      assert.match(result.stdout, /^state: (completed|failed)$/m, result.stderr);
+      const [row] = await callsOf(result.threadId!);
+      assert.ok(row, "the call that reached the tool server has a row");
+      assert.equal(row.tool, "slow");
+    } finally {
+      await watched.close();
+    }
   });
 
   test("the record says started before the request goes out, and it stays started after a crash", async () => {
