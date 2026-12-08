@@ -38,6 +38,22 @@ function* eventsOf(update: unknown): Generator<RunEvent> {
 const outcomeOf = (error: unknown): RunOutcome =>
   error instanceof GraphRecursionError ? "stopped_at_limit" : "failed";
 
+/** An arbitrary key. All processes that set up the schema take this one lock. */
+const SCHEMA_LOCK_KEY = 7_283_419;
+
+/** Create the tables. Processes that start together take turns, so a fresh database is safe. */
+async function setupSchema(pool: pg.Pool, checkpointer: PostgresSaver): Promise<void> {
+  const lock = await pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock($1)", [SCHEMA_LOCK_KEY]);
+    await checkpointer.setup();
+    await new ThreadStore(pool).setup();
+  } finally {
+    // Closing the connection also drops the lock, so a failed unlock is harmless.
+    lock.release(true);
+  }
+}
+
 export async function* run(config: Config, prompt: string): AsyncGenerator<RunEvent> {
   const threadId: ThreadId = newThreadId();
   yield { type: "run_started", threadId };
@@ -45,9 +61,8 @@ export async function* run(config: Config, prompt: string): AsyncGenerator<RunEv
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   const checkpointer = new PostgresSaver(pool);
   try {
-    await checkpointer.setup();
+    await setupSchema(pool, checkpointer);
     const threads = new ThreadStore(pool);
-    await threads.setup();
 
     const backend = await createSandbox(config.sandbox);
     await threads.bind(threadId, backend.id);

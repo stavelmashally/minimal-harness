@@ -64,7 +64,7 @@ export function startCli(args: string[], options: CliOptions = {}): RunningCli {
     child.once("error", reject);
     child.once("close", (exitCode, signal) => {
       const threadId = /^thread: (\S+)$/m.exec(stdout)?.[1];
-      if (threadId) trackThread(threadId);
+      if (threadId) trackThread(threadId, env.DATABASE_URL ?? serviceEnv.DATABASE_URL);
       resolve({ stdout, stderr, exitCode, signal, threadId });
     });
   });

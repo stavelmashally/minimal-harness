@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { runCli } from "./helpers/cli.ts";
-import { destroyTrackedSandboxes, readSandboxFile } from "./helpers/services.ts";
+import {
+  createFreshDatabase,
+  destroyTrackedSandboxes,
+  readSandboxFile,
+} from "./helpers/services.ts";
 
 after(destroyTrackedSandboxes);
 
@@ -73,6 +77,30 @@ describe("run", () => {
 
     assert.equal(result.exitCode, 3, result.stderr);
     assert.match(result.stdout, /^state: stopped_at_limit$/m);
+  });
+});
+
+describe("concurrent starts", () => {
+  test("two runs that start together on a fresh database both complete", async () => {
+    const database = await createFreshDatabase();
+    try {
+      const options = {
+        env: { DATABASE_URL: database.url },
+        script: [{ text: "Done." }],
+      };
+      const results = await Promise.all([
+        runCli(["run", "first"], options),
+        runCli(["run", "second"], options),
+      ]);
+
+      for (const result of results) {
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.match(result.stdout, /^state: completed$/m);
+      }
+    } finally {
+      await destroyTrackedSandboxes();
+      await database.drop();
+    }
   });
 });
 

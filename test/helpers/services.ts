@@ -1,4 +1,5 @@
 import { ConnectionConfig, Sandbox } from "@alibaba-group/opensandbox";
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 
 const required = (name: string): string => {
@@ -14,14 +15,18 @@ export const serviceEnv = {
   OPENSANDBOX_API_KEY: required("OPENSANDBOX_API_KEY"),
 };
 
-const threads = new Set<string>();
+/** The threads that this test run started, each with the database that holds its sandbox ID. */
+const threads = new Map<string, string>();
 
-export const trackThread = (threadId: string): void => {
-  threads.add(threadId);
+export const trackThread = (threadId: string, databaseUrl: string): void => {
+  threads.set(threadId, databaseUrl);
 };
 
-async function connectSandbox(threadId: string): Promise<Sandbox> {
-  const pool = new pg.Pool({ connectionString: serviceEnv.DATABASE_URL });
+async function connectSandbox(
+  threadId: string,
+  databaseUrl: string = serviceEnv.DATABASE_URL,
+): Promise<Sandbox> {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
   try {
     const { rows } = await pool.query<{ sandbox_id: string }>(
       "select sandbox_id from thread_sandboxes where thread_id = $1",
@@ -47,8 +52,32 @@ export async function readSandboxFile(threadId: string, path: string): Promise<s
 
 /** Destroy the sandboxes of the threads that this test run started. */
 export async function destroyTrackedSandboxes(): Promise<void> {
-  for (const threadId of threads) {
-    await (await connectSandbox(threadId)).kill().catch(() => undefined);
+  for (const [threadId, databaseUrl] of threads) {
+    await (await connectSandbox(threadId, databaseUrl)).kill().catch(() => undefined);
   }
   threads.clear();
+}
+
+/** Make an empty database in the Compose Postgres. Return its URL and a function that drops it. */
+export async function createFreshDatabase(): Promise<{ url: string; drop(): Promise<void> }> {
+  const name = `fresh_${randomUUID().replaceAll("-", "")}`;
+  const admin = new pg.Pool({ connectionString: serviceEnv.DATABASE_URL });
+  try {
+    await admin.query(`create database ${name}`);
+  } finally {
+    await admin.end();
+  }
+  const url = new URL(serviceEnv.DATABASE_URL);
+  url.pathname = `/${name}`;
+  return {
+    url: url.href,
+    async drop() {
+      const pool = new pg.Pool({ connectionString: serviceEnv.DATABASE_URL });
+      try {
+        await pool.query(`drop database if exists ${name} with (force)`);
+      } finally {
+        await pool.end();
+      }
+    },
+  };
 }
