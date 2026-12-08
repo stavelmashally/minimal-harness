@@ -6,6 +6,94 @@ Minimal Harness is a single-tenant, self-hosted agent harness. The agent works t
 
 The design is complete. The implementation is in progress, and there is no release. The [spec](https://github.com/stavelmashally/minimal-harness/issues/1) lists the tickets and their state.
 
+## Set up and first run
+
+You need only Docker with Compose. You do not need Node.js.
+
+1. Create `.env` with generated secrets: `./scripts/setup.sh`
+2. Open `.env` and set `ANTHROPIC_API_KEY`.
+3. Start the services: `docker compose up -d --wait`
+
+The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. Run `docker compose down --volumes` first.
+
+The first start pulls the images. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger and a step that pulls the sandbox images.
+
+Start a run:
+
+```sh
+docker compose run --rm harness run "Write hello to hello.txt and show the file"
+```
+
+The CLI prints the agent text, each command and its output as they occur. At the start and at the end it prints the thread ID. At the end it prints the state of the run:
+
+```text
+thread: 2e77078e-d386-4cca-beba-57f1eea23720
+I will make a file in the workspace.
+$ pwd && echo hello > hello.txt && cat hello.txt
+/workspace
+hello
+
+[Command succeeded with exit code 0]
+The file hello.txt is in the workspace.
+thread: 2e77078e-d386-4cca-beba-57f1eea23720
+state: completed
+```
+
+The exit code of the CLI shows the state:
+
+| State | Exit code |
+|---|---|
+| `completed` | 0 |
+| `failed` | 1 |
+| Bad arguments or bad configuration | 2 |
+| `stopped_at_limit` | 3 |
+
+### Run without a model key
+
+A scripted model can replace the real model. The script in `examples/hello.script.json` makes one file and ends. Set `HARNESS_CONFIG=examples/scripted.config.ts` in `.env`, or on the command line:
+
+```sh
+HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "make a file"
+```
+
+### Configuration
+
+`harness.config.ts` sets the model, the sandbox image and the limits. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
+
+## Security notes
+
+- The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
+- In version 1 a sandbox has open outbound network access.
+- The secrets are random values that `scripts/setup.sh` generates on each machine. No secret is in the repository. Compose does not start without them.
+- The services publish their host ports on `127.0.0.1` only. The sandbox ports use `127.0.0.1` on Docker Desktop. On Linux they use the Docker bridge gateway (`SANDBOX_PUBLISH_HOST`, set by the script). Do not expose these ports to a network.
+
+### Stop
+
+- `docker compose down` stops the services. The Postgres data stays in a named volume.
+- `docker compose down --volumes` also deletes the data.
+- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. Remove them with `docker rm -f $(docker ps -aq --filter label=opensandbox.io/id)`.
+
+## Develop
+
+You need Node.js 26 and pnpm. The versions are pinned in `.nvmrc` and in `packageManager` in `package.json`.
+
+```sh
+pnpm install
+./scripts/setup.sh
+docker compose up -d --wait
+pnpm test
+```
+
+| Command | What it does |
+|---|---|
+| `pnpm typecheck` | Checks the types with `tsc`. |
+| `pnpm lint` | Runs `oxlint`. |
+| `pnpm format` | Formats the code with `oxfmt`. |
+| `pnpm format:check` | Checks the format. |
+| `pnpm test` | Starts the CLI as a child process against the services of the Compose file, with a scripted model. |
+
+The tests need the Compose services and the secrets in `.env`. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test.
+
 ## Documents
 
 | Document | Contents |
@@ -19,7 +107,7 @@ The design is complete. The implementation is in progress, and there is no relea
 
 - Make each change on a branch and open a pull request. Do not commit to `main`.
 - Write commit messages as [Conventional Commits](https://www.conventionalcommits.org/), for example `feat(sandbox): renew the lifetime at the start of a run`.
-- Do not commit secrets. Put local values in `.env`, which git ignores. Add each new variable to `.env.example` with an empty value.
+- Do not commit secrets. Put local values in `.env`, which git ignores. Add each new variable to `.env.example` with an empty value. Generate a secret in `scripts/setup.sh`.
 - Issues in this repository are the issue tracker. An issue with the `ready-for-agent` label is fully specified.
 
 ## Licence

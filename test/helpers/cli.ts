@@ -1,0 +1,75 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Script } from "../../src/scripted-model.ts";
+import { serviceEnv, trackThread } from "./services.ts";
+
+const CLI = new URL("../../src/cli.ts", import.meta.url).pathname;
+const CONFIG_MODULE = new URL("../../src/config.ts", import.meta.url).pathname;
+
+export interface CliResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  threadId: string | undefined;
+}
+
+export interface CliOptions {
+  /** Replace the model with a scripted model that replays these steps. */
+  script?: Script;
+  maxModelCalls?: number;
+  env?: Record<string, string>;
+}
+
+export interface RunningCli {
+  child: ChildProcess;
+  output(): string;
+  result: Promise<CliResult>;
+}
+
+function writeScriptedConfig(script: Script, maxModelCalls: number): string {
+  const dir = mkdtempSync(join(tmpdir(), "harness-test-"));
+  writeFileSync(join(dir, "script.json"), JSON.stringify(script));
+  const configPath = join(dir, "harness.config.ts");
+  writeFileSync(
+    configPath,
+    `import { defineConfig } from ${JSON.stringify(CONFIG_MODULE)};
+export default defineConfig({
+  model: { provider: "scripted", script: "script.json" },
+  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: 3600, commandTimeoutSeconds: 60, requestTimeoutSeconds: 300 },
+  limits: { maxModelCalls: ${maxModelCalls} },
+});
+`,
+  );
+  return configPath;
+}
+
+/** Start the CLI as a child process against the services of the Compose file. */
+export function startCli(args: string[], options: CliOptions = {}): RunningCli {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...serviceEnv, ...options.env };
+  delete env.HARNESS_CONFIG;
+  if (options.script) {
+    env.HARNESS_CONFIG = writeScriptedConfig(options.script, options.maxModelCalls ?? 200);
+  }
+
+  const child = spawn(process.execPath, [CLI, ...args], { env });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+
+  const result = new Promise<CliResult>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (exitCode, signal) => {
+      const threadId = /^thread: (\S+)$/m.exec(stdout)?.[1];
+      if (threadId) trackThread(threadId, env.DATABASE_URL ?? serviceEnv.DATABASE_URL);
+      resolve({ stdout, stderr, exitCode, signal, threadId });
+    });
+  });
+  return { child, output: () => stdout, result };
+}
+
+export const runCli = (args: string[], options?: CliOptions): Promise<CliResult> =>
+  startCli(args, options).result;

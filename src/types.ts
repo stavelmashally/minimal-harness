@@ -1,0 +1,14 @@
+import { randomUUID } from "node:crypto";
+
+export type ThreadId = string & { readonly __brand: "ThreadId" };
+
+export const newThreadId = (): ThreadId => randomUUID() as ThreadId;
+
+export type RunOutcome = "completed" | "failed" | "stopped_at_limit";
+
+export type RunEvent =
+  | { type: "run_started"; threadId: ThreadId }
+  | { type: "text"; text: string }
+  | { type: "command_started"; toolCallId: string; command: string }
+  | { type: "command_output"; toolCallId: string; output: string }
+  | { type: "run_ended"; threadId: ThreadId; outcome: RunOutcome; error?: string };

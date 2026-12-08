@@ -1,0 +1,78 @@
+import {
+  BaseChatModel,
+  type BaseChatModelParams,
+} from "@langchain/core/language_models/chat_models";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import type { ChatResult } from "@langchain/core/outputs";
+import { z } from "zod";
+
+const stepSchema = z
+  .object({
+    text: z.string().optional(),
+    toolCalls: z
+      .array(z.object({ name: z.string(), args: z.record(z.string(), z.unknown()) }))
+      .optional(),
+    expectTools: z.array(z.string()).optional(),
+  })
+  .refine((step) => step.text !== undefined || (step.toolCalls?.length ?? 0) > 0, {
+    message: "a step needs text or tool calls",
+  });
+
+export const scriptSchema = z.array(stepSchema).min(1);
+export type Script = z.infer<typeof scriptSchema>;
+
+const toolName = (tool: unknown): string => {
+  const named = tool as { name?: string; function?: { name?: string } };
+  return named.name ?? named.function?.name ?? "?";
+};
+
+/**
+ * Replays a script. The step is the number of assistant messages already in the
+ * conversation, so a new process that resumes a thread picks the same step.
+ */
+export class ScriptedChatModel extends BaseChatModel {
+  modelName = "scripted:v1";
+  private readonly script: Script;
+  private readonly boundTools: string[];
+
+  constructor(script: Script, boundTools: string[] = [], params: BaseChatModelParams = {}) {
+    super(params);
+    this.script = script;
+    this.boundTools = boundTools;
+  }
+
+  _llmType(): string {
+    return "scripted";
+  }
+
+  override bindTools(tools: unknown[]): ScriptedChatModel {
+    return new ScriptedChatModel(this.script, tools.map(toolName));
+  }
+
+  async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+    const index = messages.filter((message) => AIMessage.isInstance(message)).length;
+    const step = this.script[index];
+    if (step === undefined) {
+      throw new Error(`The script has no step ${index}. A script must end with a text step.`);
+    }
+    if (step.expectTools !== undefined) {
+      const expected = [...step.expectTools].sort().join(", ");
+      const actual = [...this.boundTools].sort().join(", ");
+      if (expected !== actual) {
+        throw new Error(
+          `Step ${index} expected the model tools [${expected}] but got [${actual}].`,
+        );
+      }
+    }
+    const message = new AIMessage({
+      content: step.text ?? "",
+      tool_calls: (step.toolCalls ?? []).map((call, i) => ({
+        name: call.name,
+        args: call.args,
+        id: `call_${index}_${i}`,
+        type: "tool_call" as const,
+      })),
+    });
+    return { generations: [{ message, text: step.text ?? "" }] };
+  }
+}
