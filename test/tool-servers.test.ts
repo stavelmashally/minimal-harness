@@ -433,7 +433,12 @@ describe("call records", () => {
         script: [evalStep("await tools.docs.slow({ ms: 30000 })"), { text: "Done." }],
         timeoutMs: 120_000,
       });
-      await waitFor(() => watched.toolCalls().some((call) => call.tool === "slow"));
+      let ended: CliResult | undefined;
+      void cli.result.then((result) => (ended = result));
+      await waitFor(
+        () => watched.toolCalls().some((call) => call.tool === "slow"),
+        () => ended && `The CLI ended before the call arrived.\n${ended.stdout}\n${ended.stderr}`,
+      );
       cli.child.kill("SIGKILL");
       const result = await cli.result;
 
@@ -530,9 +535,16 @@ async function databaseHits(threadId: string, text: string): Promise<string[]> {
   return hits;
 }
 
-async function waitFor(condition: () => boolean, timeoutMs = 60_000): Promise<void> {
+/** Wait for the condition. `failure` returns a reason to stop at once. */
+async function waitFor(
+  condition: () => boolean,
+  failure: () => string | undefined,
+  timeoutMs = 60_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
+    const reason = failure();
+    if (reason !== undefined) throw new Error(reason);
     if (Date.now() > deadline) throw new Error("The condition did not become true in time.");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
