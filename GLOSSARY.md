@@ -57,3 +57,7 @@ _Avoid_: Proxy, MCP client, tool router
 **Gateway Tool**:
 A function of an external tool server that eval code can call through the tool gateway. The model does not see it as an agent tool.
 _Avoid_: MCP tool, tool (alone), function
+
+**Call Record**:
+The durable row that the tool gateway writes for each gateway tool call that may reach its tool server, before the request goes out. Its state is `started`, `succeeded` or `failed` (the tool server answered with a result or an error), or `unknown` (the request went out and no usable answer came back). A call record that is `started` or `unknown` is a call that may have had an effect. A call that never went out has no call record.
+_Avoid_: Call log, audit row, intent record
