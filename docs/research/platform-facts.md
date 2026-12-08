@@ -243,7 +243,7 @@ Security note (read source, not tested further):
 
 - By default, the sandbox ports are published on all host interfaces (`publish_host = "0.0.0.0"`).
 - In this setup, execd has no access token. Other machines on the operator's network can maybe call execd.
-- `[docker].publish_host` can limit this. I did not test it with the harness in a container.
+- `[docker].publish_host = "127.0.0.1"` limits this. Measured on Docker Desktop with the server in a container: `docker ps` shows `127.0.0.1:<port>->44772/tcp` for a sandbox, and a run completes. The server image documents the Docker bridge gateway (for example `172.17.0.1`) as the value for a server in a container on Linux.
 
 ## Conflicts with the spec
 

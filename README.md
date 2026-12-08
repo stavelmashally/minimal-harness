@@ -65,7 +65,7 @@ HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "
 - The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
 - In version 1 a sandbox has open outbound network access.
 - The secrets are random values that `scripts/setup.sh` generates on each machine. No secret is in the repository. Compose does not start without them.
-- The services publish their ports on `127.0.0.1` only. Do not expose these ports to a network.
+- The services and the sandboxes publish their host ports on `127.0.0.1` only. Do not expose these ports to a network.
 
 ### Stop
 

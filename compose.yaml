@@ -20,6 +20,7 @@ configs:
       host_ip = "host.docker.internal"
       port_range_min = 41000
       port_range_max = 41999
+      publish_host = "127.0.0.1"
 
       [ingress]
       mode = "direct"
