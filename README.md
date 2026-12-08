@@ -14,9 +14,9 @@ You need only Docker with Compose. You do not need Node.js.
 2. Open `.env` and set `ANTHROPIC_API_KEY`.
 3. Start the services: `docker compose up -d --wait`
 
-The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. Run `docker compose down --volumes` first.
+The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. For a clean start, run `./scripts/setup.sh` first, then `docker compose down --volumes`, then step 3. Compose needs `.env`, so `down` fails before step 1 when `.env` does not exist.
 
-The first start pulls the images. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger and a step that pulls the sandbox images.
+The first start pulls the images. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger and a step that pulls the sandbox images. That step pulls only an image that is missing, so a registry fault does not stop a run when the images are on the machine.
 
 Start a run:
 
@@ -67,8 +67,18 @@ The exit code of the CLI shows the state:
 |---|---|
 | `completed` | 0 |
 | `failed` | 1 |
-| Bad arguments or bad configuration | 2 |
+| Bad arguments, bad configuration, or a service that is not reachable | 2 |
 | `stopped_at_limit` | 3 |
+
+Before a run starts, the CLI checks Postgres, OpenSandbox and the model key. It prints one error for each problem, with the name of the service and what to do, and it exits with 2. No run starts.
+
+### Limits and errors
+
+- A model call that fails is tried again, with backoff, up to 3 attempts. A fault that is not transient, such as a wrong API key, is not tried again. If all attempts fail, the run has the state `failed`.
+- A run stops at 200 model calls with the state `stopped_at_limit`. One model call counts once, also when it starts several tools.
+- A tool error goes back to the model as a tool result, and the run continues. A command is never run a second time.
+- Deep Agents summarizes the conversation when it nears the context window of the model.
+- `limits.maxModelCalls`, `limits.modelAttempts` and `limits.retryBackoffMs` in `harness.config.ts` set these values. The backoff doubles on each attempt.
 
 ### The eval tool
 

@@ -1,8 +1,10 @@
 import { parseArgs } from "node:util";
+import { checksFor, runStartChecks } from "./checks.ts";
 import { ConfigError, loadConfig } from "./config.ts";
 import { endThread, run } from "./runner.ts";
 import { UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
+/** Bad arguments, bad configuration, or a service that a run needs and cannot reach. None of these is a failed run. */
 const USAGE_ERROR = 2;
 
 const EXIT_CODES = {
@@ -71,6 +73,10 @@ function render(event: RunEvent): void {
 async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv);
   const config = await loadConfig();
+  const problems = await runStartChecks(config, checksFor(command.kind));
+  for (const { service, problem, fix } of problems)
+    console.error(`error: ${service}: ${problem} ${fix}`);
+  if (problems.length > 0) return USAGE_ERROR;
   if (command.kind === "end") {
     await endThread(config, command.threadId);
     console.log(`thread: ${command.threadId}`);

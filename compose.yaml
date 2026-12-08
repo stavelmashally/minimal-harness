@@ -66,7 +66,8 @@ services:
       timeout: 3s
       retries: 20
 
-  # Pulls the sandbox images, so that the first sandbox is not slow.
+  # Pulls the sandbox images that are missing, so that the first sandbox is not slow.
+  # An image that is on the machine is not pulled, so a registry fault does not stop a run.
   # The sandbox image must match `sandbox.image` in harness.config.ts.
   sandbox-images:
     image: docker:29-cli
@@ -74,7 +75,11 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     entrypoint: ["sh", "-c"]
-    command: ["docker pull opensandbox/execd:release-1.3.0 && docker pull ubuntu:24.04"]
+    command:
+      - |
+        for image in opensandbox/execd:release-1.3.0 ubuntu:24.04; do
+          docker image inspect "$$image" > /dev/null 2>&1 || docker pull "$$image" || exit 1
+        done
 
   jaeger:
     image: jaegertracing/jaeger:2.17.0
