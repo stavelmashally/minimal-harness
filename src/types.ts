@@ -11,6 +11,7 @@ export type RunOutcome = "completed" | "failed" | "stopped_at_limit";
 
 export type RunEvent =
   | { type: "run_started"; threadId: ThreadId }
+  | { type: "nothing_to_resume"; threadId: ThreadId }
   | { type: "text"; text: string }
   | { type: "command_started"; toolCallId: string; command: string }
   | { type: "command_output"; toolCallId: string; output: string }

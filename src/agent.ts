@@ -62,6 +62,22 @@ export function buildAgent(options: {
   });
 }
 
+/**
+ * An agent graph that only reads the state of a thread. It has the nodes of the real agent,
+ * so `getState` can tell which node runs next. It never calls the model or the sandbox.
+ */
+export const buildStateReader = (options: {
+  model: HarnessModel;
+  checkpointer: BaseCheckpointSaver;
+  codeRuntime: CodeRuntime;
+  limits: Config["limits"];
+}) =>
+  buildAgent({
+    ...options,
+    backend: undefined as unknown as SandboxBackend,
+    yieldSeconds: 0,
+  });
+
 /** The error that the model-call limit middleware throws. The package does not export the class. */
 export const isModelCallLimitError = (error: unknown): boolean =>
   error instanceof Error && error.name === "ModelCallLimitMiddlewareError";

@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { checksFor, runStartChecks } from "./checks.ts";
 import { ConfigError, loadConfig } from "./config.ts";
-import { endThread, run } from "./runner.ts";
+import { endThread, resume, run } from "./runner.ts";
 import { shutdownTelemetry, startTelemetry } from "./telemetry.ts";
 import { UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
@@ -15,10 +15,12 @@ const EXIT_CODES = {
 } as const satisfies Record<RunOutcome, number>;
 
 const USAGE = `Usage: run "<prompt>" [--thread <id>]
+       resume <thread>
        end <thread>`;
 
 type Command =
   | { kind: "run"; prompt: string; threadId?: ThreadId }
+  | { kind: "resume"; threadId: ThreadId }
   | { kind: "end"; threadId: ThreadId };
 
 function parseCommand(argv: string[]): Command {
@@ -33,8 +35,8 @@ function parseCommand(argv: string[]): Command {
       if (name === "run") {
         return { kind: "run", prompt: argument, threadId: values.thread as ThreadId | undefined };
       }
-      if (name === "end" && values.thread === undefined) {
-        return { kind: "end", threadId: argument as ThreadId };
+      if ((name === "end" || name === "resume") && values.thread === undefined) {
+        return { kind: name, threadId: argument as ThreadId };
       }
     }
   } catch {
@@ -47,6 +49,11 @@ function render(event: RunEvent): void {
   switch (event.type) {
     case "run_started":
       console.log(`thread: ${event.threadId}`);
+      break;
+    case "nothing_to_resume":
+      console.log(`Nothing to resume. Thread ${event.threadId} has no interrupted run.`);
+      console.log(`thread: ${event.threadId}`);
+      console.log("state: idle");
       break;
     case "text":
       console.log(event.text);
@@ -87,13 +94,22 @@ async function main(argv: string[]): Promise<number> {
   startTelemetry();
   let exitCode: number = EXIT_CODES.failed;
   let flushed = true;
+  const events =
+    command.kind === "resume"
+      ? resume(config, command.threadId)
+      : run(config, command.prompt, command.threadId);
   try {
-    for await (const event of run(config, command.prompt, command.threadId)) {
+    for await (const event of events) {
       render(event);
-      if (event.type === "run_ended") exitCode = EXIT_CODES[event.outcome];
+      if (event.type === "nothing_to_resume") exitCode = 0;
+      if (event.type === "run_ended") {
+        exitCode = EXIT_CODES[event.outcome];
+        // The generator releases the thread and the database next. Send the trace first.
+        flushed = await shutdownTelemetry();
+      }
     }
   } finally {
-    flushed = await shutdownTelemetry();
+    flushed = (await shutdownTelemetry()) && flushed;
   }
   if (!flushed) process.exit(exitCode);
   return exitCode;
