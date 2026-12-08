@@ -33,6 +33,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Generate the secrets
+        run: ./scripts/setup.sh
       - name: Start the services
         run: docker compose up -d --wait
       - run: pnpm test

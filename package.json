@@ -8,7 +8,7 @@
     "lint": "oxlint",
     "format": "oxfmt src test examples harness.config.ts",
     "format:check": "oxfmt --check src test examples harness.config.ts",
-    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\""
+    "test": "node --env-file=.env --test --test-concurrency=1 \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@alibaba-group/opensandbox": "1.3.0",

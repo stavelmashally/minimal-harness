@@ -1,13 +1,17 @@
 import { ConnectionConfig, Sandbox } from "@alibaba-group/opensandbox";
 import pg from "pg";
 
-/** The endpoints of the Compose services, as the host sees them. */
+const required = (name: string): string => {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set. Run scripts/setup.sh to create .env.`);
+  return value;
+};
+
+/** The endpoints of the Compose services, as the host sees them. The secrets come from .env. */
 export const serviceEnv = {
-  DATABASE_URL:
-    process.env.DATABASE_URL ??
-    `postgres://harness:${process.env.POSTGRES_PASSWORD || "harness"}@localhost:25432/harness`,
-  OPENSANDBOX_DOMAIN: process.env.OPENSANDBOX_DOMAIN ?? "localhost:28090",
-  OPENSANDBOX_API_KEY: process.env.OPENSANDBOX_API_KEY || "local-dev-key",
+  DATABASE_URL: `postgres://harness:${required("POSTGRES_PASSWORD")}@localhost:25432/harness`,
+  OPENSANDBOX_DOMAIN: "localhost:28090",
+  OPENSANDBOX_API_KEY: required("OPENSANDBOX_API_KEY"),
 };
 
 const threads = new Set<string>();

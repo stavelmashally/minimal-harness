@@ -10,9 +10,11 @@ The design is complete. The implementation is in progress, and there is no relea
 
 You need only Docker with Compose. You do not need Node.js.
 
-1. Copy the example environment file: `cp .env.example .env`
+1. Create `.env` with generated secrets: `./scripts/setup.sh`
 2. Open `.env` and set `ANTHROPIC_API_KEY`.
 3. Start the services: `docker compose up -d --wait`
+
+The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. Run `docker compose down --volumes` first.
 
 The first start pulls the images. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger and a step that pulls the sandbox images.
 
@@ -58,6 +60,13 @@ HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "
 
 `harness.config.ts` sets the model, the sandbox image and the limits. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
 
+## Security notes
+
+- The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
+- In version 1 a sandbox has open outbound network access.
+- The secrets are random values that `scripts/setup.sh` generates on each machine. No secret is in the repository. Compose does not start without them.
+- The services publish their ports on `127.0.0.1` only. Do not expose these ports to a network.
+
 ### Stop
 
 - `docker compose down` stops the services. The Postgres data stays in a named volume.
@@ -70,6 +79,7 @@ You need Node.js 26 and pnpm. The versions are pinned in `.nvmrc` and in `packag
 
 ```sh
 pnpm install
+./scripts/setup.sh
 docker compose up -d --wait
 pnpm test
 ```
@@ -82,7 +92,7 @@ pnpm test
 | `pnpm format:check` | Checks the format. |
 | `pnpm test` | Starts the CLI as a child process against the services of the Compose file, with a scripted model. |
 
-The tests need the Compose services. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test.
+The tests need the Compose services and the secrets in `.env`. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test.
 
 ## Documents
 
@@ -97,7 +107,7 @@ The tests need the Compose services. The test helper in `test/helpers/cli.ts` st
 
 - Make each change on a branch and open a pull request. Do not commit to `main`.
 - Write commit messages as [Conventional Commits](https://www.conventionalcommits.org/), for example `feat(sandbox): renew the lifetime at the start of a run`.
-- Do not commit secrets. Put local values in `.env`, which git ignores. Add each new variable to `.env.example` with an empty value.
+- Do not commit secrets. Put local values in `.env`, which git ignores. Add each new variable to `.env.example` with an empty value. Generate a secret in `scripts/setup.sh`.
 - Issues in this repository are the issue tracker. An issue with the `ready-for-agent` label is fully specified.
 
 ## Licence

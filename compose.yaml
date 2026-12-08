@@ -6,7 +6,7 @@ configs:
       [server]
       host = "0.0.0.0"
       port = 8090
-      api_key = "${OPENSANDBOX_API_KEY:-local-dev-key}"
+      api_key = "${OPENSANDBOX_API_KEY:?Run scripts/setup.sh to create .env}"
 
       [proxy]
       resolve_internal = false
@@ -29,7 +29,7 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: harness
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-harness}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/setup.sh to create .env}
       POSTGRES_DB: harness
     ports:
       - "127.0.0.1:25432:5432"
@@ -94,9 +94,9 @@ services:
       jaeger: { condition: service_healthy }
       sandbox-images: { condition: service_completed_successfully }
     environment:
-      DATABASE_URL: postgres://harness:${POSTGRES_PASSWORD:-harness}@postgres:5432/harness
+      DATABASE_URL: postgres://harness:${POSTGRES_PASSWORD:?Run scripts/setup.sh to create .env}@postgres:5432/harness
       OPENSANDBOX_DOMAIN: opensandbox:8090
-      OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:-local-dev-key}
+      OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:?Run scripts/setup.sh to create .env}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       HARNESS_CONFIG: ${HARNESS_CONFIG:-}
 
