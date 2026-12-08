@@ -43,7 +43,7 @@ The isolated computer that one thread owns for its full life. All commands of th
 _Avoid_: Container, environment, workspace
 
 **Workspace**:
-The one directory tree in the sandbox that holds the work of the thread. Commands start there, and it is the only part of the sandbox that eval code can read and write.
+The one directory tree in the sandbox that holds the work of the thread. Commands start there, and it is the only part of the sandbox that eval code can read and write. A command in the same sandbox can defeat this limit, but a command can already reach every file of the sandbox.
 _Avoid_: Working directory, project folder, shared volume
 
 **Code Runtime**:
