@@ -24,6 +24,10 @@ import type { ThreadId } from "../src/types.ts";
 
 after(destroyTrackedSandboxes);
 
+/** A child that should end at once, or stay held, is killed after this time, so that a fault fails the test and does not hang it. */
+const HANG_LIMIT_MS = 240_000;
+const HANG_LIMIT = { timeoutMs: HANG_LIMIT_MS };
+
 const execute = (command: string) => ({ toolCalls: [{ name: "execute", args: { command } }] });
 
 /** Start a run, kill it during its held model call, and return its thread. */
@@ -42,7 +46,7 @@ async function crashDuringHeldCall(
 
 /** Start a run and leave it in its held model call. */
 async function startHeldRun(scene: KillScene, script: Script, heldStep: number) {
-  const cli = startCli(["run", "work"], { script, env: scene.env, timeoutMs: 240_000 });
+  const cli = startCli(["run", "work"], { script, env: scene.env, timeoutMs: HANG_LIMIT_MS });
   await scene.waitForCall(heldStep);
   await waitForOutput(cli, /^thread: \S+$/m);
   return { cli, threadId: /^thread: (\S+)$/m.exec(cli.output())![1]! };
@@ -201,6 +205,7 @@ describe("a thread with an interrupted run", () => {
     const refused = await runCli(["run", "new input", "--thread", threadId], {
       script,
       env: scene.env,
+      ...HANG_LIMIT,
     });
 
     assert.equal(refused.exitCode, 2);
@@ -236,9 +241,9 @@ describe("a thread with a run in progress", () => {
     const { cli: running, threadId } = await startHeldRun(scene, script, 1);
 
     const refusals = await Promise.all([
-      runCli(["run", "more", "--thread", threadId], { script, env: scene.env }),
-      runCli(["resume", threadId], { script, env: scene.env }),
-      runCli(["end", threadId], { script }),
+      runCli(["run", "more", "--thread", threadId], { script, env: scene.env, ...HANG_LIMIT }),
+      runCli(["resume", threadId], { script, env: scene.env, ...HANG_LIMIT }),
+      runCli(["end", threadId], { script, ...HANG_LIMIT }),
     ]);
 
     for (const refusal of refusals) {
@@ -258,8 +263,16 @@ describe("a thread with a run in progress", () => {
     const script: Script = [execute(countEffect("counter.txt")), scene.heldStep({ text: "Done." })];
     const threadId = await crashDuringHeldCall(scene, script, 1);
 
-    const first = startCli(["resume", threadId], { script, env: scene.env, timeoutMs: 240_000 });
-    const second = startCli(["resume", threadId], { script, env: scene.env, timeoutMs: 240_000 });
+    const first = startCli(["resume", threadId], {
+      script,
+      env: scene.env,
+      timeoutMs: HANG_LIMIT_MS,
+    });
+    const second = startCli(["resume", threadId], {
+      script,
+      env: scene.env,
+      timeoutMs: HANG_LIMIT_MS,
+    });
     // The held call keeps the winner busy, so the first command that ends is the loser.
     const loser = await Promise.race([first.result, second.result]);
     scene.release();
@@ -322,7 +335,7 @@ describe("telemetry of a resume", () => {
 
       assert.equal(resumed.exitCode, 0, resumed.stderr);
       const runs = receiver.spans.filter((span) => span.name.startsWith("invoke_agent"));
-      assert.equal(runs.length, 1);
+      assert.equal(runs.length, 1, `${resumed.stderr}${receiver.requests.length} requests`);
       assert.equal(runs[0]!.attributes["gen_ai.conversation.id"], threadId);
       assert.equal(runs[0]!.attributes["minimal_harness.run.outcome"], "completed");
       assert.equal(receiver.spans.filter((span) => span.name.startsWith("chat")).length, 1);

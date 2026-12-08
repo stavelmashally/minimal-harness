@@ -175,6 +175,9 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       const updates = await agent.stream(input, {
         ...graphConfig,
         streamMode: "updates",
+        // The default saves the checkpoint of a step while the next step runs. A crash then
+        // loses the finished step, and a resume does it again.
+        durability: "sync",
         recursionLimit: Number.MAX_SAFE_INTEGER,
         callbacks: runTrace.callbacks,
       });
