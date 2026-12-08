@@ -132,7 +132,6 @@ export async function endThread(config: Config, threadId: ThreadId): Promise<voi
     await destroySandbox(config.sandbox, thread.sandboxId);
     await threads.markEnded(threadId);
   } finally {
-    codeRuntime?.dispose();
     await pool.end();
   }
 }

@@ -38,6 +38,8 @@ const topLevelNamePattern = /^[A-Za-z_$][\w$]*$/;
 function shapeOf(tree: BindingTree, path: readonly string[] = []): Shape {
   const shape: Record<string, true | Shape> = {};
   for (const [name, node] of Object.entries(tree)) {
+    // Assigning to `shape["__proto__"]` sets the prototype and drops the binding without a sound.
+    if (name === "__proto__") throw new Error("A binding cannot be named __proto__.");
     if (path.length === 0 && !topLevelNamePattern.test(name)) {
       throw new Error(`The binding name ${name} is not a valid identifier.`);
     }
@@ -105,7 +107,7 @@ class EvalWorker {
           case "start_failed":
             return reject(new Error(`it did not start. ${message.message}`));
           case "host_call":
-            return void this.callHost(message.id, message.path, message.args);
+            return void this.callHost(message.id, message.path, message.argsJson);
           case "eval_done": {
             const result = resultOf(message.result);
             return result.kind === "runtime_lost" ? this.stop(result) : this.finish(result);
@@ -173,11 +175,11 @@ class EvalWorker {
     }
   }
 
-  private async callHost(id: number, path: readonly string[], args: unknown): Promise<void> {
+  private async callHost(id: number, path: readonly string[], argsJson: string): Promise<void> {
     const signal = this.running?.controller.signal;
     try {
       if (!signal) throw new Error("No eval call is running.");
-      const result = await findFunction(this.bindings, path)(args, signal);
+      const result = await findFunction(this.bindings, path)(JSON.parse(argsJson), signal);
       const json = JSON.stringify(result ?? null) ?? "null";
       if (!signal.aborted) this.post({ type: "host_reply", id, ok: true, json });
     } catch (error) {

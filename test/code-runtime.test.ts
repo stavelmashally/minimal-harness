@@ -153,6 +153,41 @@ describe("a binding tree", () => {
     });
   });
 
+  test("a deeply nested argument does not leave an eval call pending", async () => {
+    await withRuntime(3, async (runtime) => {
+      const started = Date.now();
+      const nested = (depth: string) =>
+        `let o = []; for (let i = 0; i < ${depth}; i++) o = [o]; await tools.describe(o)`;
+
+      assert.deepEqual(await runtime.run(nested("5e3")), { kind: "returned", value: "signature" });
+      const tooDeep = await runtime.run(nested("1e5"));
+      assert.equal(tooDeep.kind, "threw");
+      assert.doesNotMatch(JSON.stringify(tooDeep), /result/);
+
+      assert.deepEqual(await runtime.run("21 * 2"), { kind: "returned", value: 42 });
+      assert.ok(Date.now() - started < 3000, "the next eval call did not wait for the time limit");
+    });
+  });
+
+  test("a top-level symbol, returned or thrown, is text", async () => {
+    await withRuntime(60, async (runtime) => {
+      assert.deepEqual(await runtime.run('Symbol("s")'), { kind: "returned", value: "Symbol(s)" });
+      assert.deepEqual(await runtime.run('throw Symbol("t")'), {
+        kind: "threw",
+        error: "Symbol(t)",
+      });
+      assert.deepEqual(await runtime.run("21 * 2"), { kind: "returned", value: 42 });
+    });
+  });
+
+  test("a binding named __proto__ is refused at any level", () => {
+    const top = JSON.parse('{"__proto__": {}}') as BindingTree;
+    const nested = JSON.parse('{"tools": {"__proto__": {}}}') as BindingTree;
+    for (const bindings of [top, nested]) {
+      assert.throws(() => new CodeRuntime({ limitSeconds: 1, bindings }), /__proto__/);
+    }
+  });
+
   test("a name that is not an identifier is refused", () => {
     assert.throws(
       () => new CodeRuntime({ limitSeconds: 1, bindings: { "not valid": {} } }),

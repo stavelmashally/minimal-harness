@@ -23,5 +23,7 @@ export type ToWorker =
 export type FromWorker =
   | { type: "ready" }
   | { type: "start_failed"; message: string }
-  | { type: "host_call"; id: number; path: readonly string[]; args: unknown }
+  // The arguments travel as JSON text. A value nested too deep for V8 to read back would
+  // otherwise drop the whole message and leave the eval call waiting for a reply.
+  | { type: "host_call"; id: number; path: readonly string[]; argsJson: string }
   | { type: "eval_done"; result: WireResult };

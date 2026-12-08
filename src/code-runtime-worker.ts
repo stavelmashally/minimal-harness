@@ -38,9 +38,19 @@ let lastCallId = 0;
 const hostCall = tool(
   ({ path, args }) =>
     new Promise<string>((resolve, reject) => {
+      let argsJson: string;
+      try {
+        argsJson = JSON.stringify(args ?? null) ?? "null";
+      } catch (error) {
+        return reject(
+          new Error(
+            `The argument of ${path.join(".")} cannot be sent to the host. ${errorText(error)}`,
+          ),
+        );
+      }
       const id = ++lastCallId;
       waiting.set(id, { resolve, reject });
-      send({ type: "host_call", id, path, args });
+      send({ type: "host_call", id, path, argsJson });
     }),
   {
     name: "host_call",
@@ -90,13 +100,17 @@ const session = new ReplSession("code-runtime", {
   maxStackSizeBytes: init.maxStackSizeBytes,
 });
 
+/** A symbol cannot cross the thread boundary, so a top-level symbol becomes its text. */
+const crossable = (value: unknown): unknown =>
+  typeof value === "symbol" ? value.toString() : value;
+
 async function evaluate(code: string): Promise<WireResult> {
   try {
     // The host ends this thread at the time limit, so the session needs no limit of its own.
     const result = await session.eval(code, -1);
     return result.ok
-      ? { kind: "returned", value: result.value }
-      : { kind: "threw", error: result.error };
+      ? { kind: "returned", value: crossable(result.value) }
+      : { kind: "threw", error: crossable(result.error) };
   } catch (error) {
     return { kind: "failed", message: errorText(error) };
   }

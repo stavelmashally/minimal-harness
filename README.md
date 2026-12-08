@@ -74,7 +74,7 @@ The exit code of the CLI shows the state:
 
 `eval` runs JavaScript that the model wrote in an isolated QuickJS runtime. The runtime lives in a worker thread of the harness process, so code that hangs or crashes cannot stop the harness. The CLI prints the code after `js>` and the result on the next lines. Only the value that the code returns goes back to the model, cut at 20,000 characters. A thrown value goes back as a tool error, and the run continues. `console` methods do nothing.
 
-Variables last for one run. The code has no network, no host files, no host process and no environment variables. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, wall-clock time) is stopped with a tool error. If the code runtime stops for another reason (for example out of memory), the call also gets a tool error. In both cases the variables of the run are lost, and the next `eval` call starts a new code runtime. Calls run one at a time.
+Variables last for one run. The code has no network, no host files, no host process and no environment variables. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, at most 86400, wall-clock time) is stopped with a tool error. If the code runtime stops for another reason (for example out of memory), the call also gets a tool error. In both cases the variables of the run are lost, and the next `eval` call starts a new code runtime. Calls run one at a time.
 
 ### Run without a model key
 

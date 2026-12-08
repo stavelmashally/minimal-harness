@@ -5,6 +5,7 @@ import {
   createFreshDatabase,
   destroyTrackedSandboxes,
   readSandboxFile,
+  withCleanup,
 } from "./helpers/services.ts";
 
 after(destroyTrackedSandboxes);
@@ -253,6 +254,7 @@ describe("eval code that hurts the code runtime", () => {
       script: [
         evalStep("(function named() {})"),
         evalStep('Symbol("s")'),
+        evalStep('throw Symbol("t")'),
         evalStep("const a = {}; a.self = a; a"),
         evalStep("21 * 2"),
         { text: "Done." },
@@ -262,6 +264,8 @@ describe("eval code that hurts the code runtime", () => {
 
     assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
     assert.match(result.stdout, /^function named\(\) \{\}$/m);
+    assert.match(result.stdout, /^js> Symbol\("s"\)\nSymbol\(s\)$/m);
+    assert.match(result.stdout, /^js> throw Symbol\("t"\)\nSymbol\(t\)$/m);
     assert.match(result.stdout, /^42$/m);
     assert.match(result.stdout, /^state: completed$/m);
   });
@@ -319,24 +323,25 @@ describe("eval code that hurts the code runtime", () => {
 describe("concurrent starts", () => {
   test("two runs that start together on a fresh database both complete", async () => {
     const database = await createFreshDatabase();
-    try {
-      const options = {
-        env: { DATABASE_URL: database.url },
-        script: [{ text: "Done." }],
-      };
-      const results = await Promise.all([
-        runCli(["run", "first"], options),
-        runCli(["run", "second"], options),
-      ]);
+    await withCleanup(
+      async () => {
+        const options = {
+          env: { DATABASE_URL: database.url },
+          script: [{ text: "Done." }],
+        };
+        const results = await Promise.all([
+          runCli(["run", "first"], options),
+          runCli(["run", "second"], options),
+        ]);
 
-      for (const result of results) {
-        assert.equal(result.exitCode, 0, result.stderr);
-        assert.match(result.stdout, /^state: completed$/m);
-      }
-    } finally {
-      await destroyTrackedSandboxes();
-      await database.drop();
-    }
+        for (const result of results) {
+          assert.equal(result.exitCode, 0, result.stderr);
+          assert.match(result.stdout, /^state: completed$/m);
+        }
+      },
+      destroyTrackedSandboxes,
+      () => database.drop(),
+    );
   });
 });
 
@@ -346,6 +351,16 @@ describe("start-up errors", () => {
 
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /Usage: run/);
+  });
+
+  test("an eval time limit above one day is a configuration error", async () => {
+    const result = await runCli(["run", "hello"], {
+      script: [{ text: "Done." }],
+      evalTimeoutSeconds: 1e9,
+    });
+
+    assert.equal(result.exitCode, 2);
+    assert.match(result.stderr, /limits\.evalTimeoutSeconds/);
   });
 
   test("a missing model key is a configuration error", async () => {

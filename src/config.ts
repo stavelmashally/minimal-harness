@@ -17,7 +17,8 @@ const fileConfigSchema = z.object({
   }),
   limits: z.object({
     maxModelCalls: z.number().int().positive(),
-    evalTimeoutSeconds: z.number().positive().default(60),
+    // A day is far above any sensible limit. setTimeout overflows at about 24.8 days.
+    evalTimeoutSeconds: z.number().positive().max(86_400).default(60),
   }),
 });
 
