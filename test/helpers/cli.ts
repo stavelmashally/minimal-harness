@@ -14,6 +14,8 @@ export interface CliResult {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   threadId: string | undefined;
+  /** The child was killed because it ran past `timeoutMs`. */
+  timedOut: boolean;
 }
 
 export interface CliOptions {
@@ -25,6 +27,8 @@ export interface CliOptions {
   /** The sandbox lifetime in the configuration. The default is one hour. */
   lifetimeSeconds?: number;
   evalTimeoutSeconds?: number;
+  /** Kill the process after this many milliseconds, so that a hang fails the test at once. */
+  timeoutMs?: number;
   env?: Record<string, string>;
 }
 
@@ -77,12 +81,22 @@ export function startCli(args: string[], options: CliOptions = {}): RunningCli {
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
 
+  let timedOut = false;
+  const killer =
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGKILL");
+        }, options.timeoutMs);
+
   const result = new Promise<CliResult>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (exitCode, signal) => {
+      clearTimeout(killer);
       const threadId = /^thread: (\S+)$/m.exec(stdout)?.[1];
       if (threadId) trackThread(threadId, env.DATABASE_URL ?? serviceEnv.DATABASE_URL);
-      resolve({ stdout, stderr, exitCode, signal, threadId });
+      resolve({ stdout, stderr, exitCode, signal, threadId, timedOut });
     });
   });
   return { child, output: () => stdout, result };
