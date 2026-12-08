@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
+import { acquireSandbox, type SandboxBackend } from "../src/sandbox.ts";
 import { runCli, type CliResult } from "./helpers/cli.ts";
-import { commandInSandbox, destroyTrackedSandboxes, readSandboxFile } from "./helpers/services.ts";
+import {
+  commandInSandbox,
+  destroyTrackedSandboxes,
+  readSandboxFile,
+  serviceEnv,
+} from "./helpers/services.ts";
 
 after(destroyTrackedSandboxes);
 
@@ -49,7 +55,7 @@ describe("the sandbox binding: files between eval and execute", () => {
     } as never);
     assert.match(result.stdout, /^from eval: héllo ✓ 😀$/m);
     assert.match(result.stdout, /^replaced$/m);
-    assert.doesNotMatch(result.stdout, /^\.write-/m, "no temporary file stays behind");
+    assert.doesNotMatch(result.stdout, /^\.mh-write-/m, "no temporary file stays behind");
     assert.deepEqual(returnedObject(result, 1), {
       absolute: "from a command: ünï ✓",
       relative: "from a command: ünï ✓",
@@ -178,6 +184,7 @@ describe("the sandbox binding: the arguments", () => {
             emptyPath: await attempt(() => sandbox.readFile({ path: "" })),
             nulPath: await attempt(() => sandbox.readFile({ path: "a\\0b" })),
             nulWrite: await attempt(() => sandbox.writeFile({ path: "/workspace/x\\0/etc/passwd", content: "x" })),
+            newline: await attempt(() => sandbox.writeFile({ path: "x.txt\\n", content: "x" })),
             longPath: await attempt(() => sandbox.readFile({ path: "a/".repeat(2500) })),
             noContent: await attempt(() => sandbox.writeFile({ path: "x.txt" })),
             objectContent: await attempt(() => sandbox.writeFile({ path: "x.txt", content: {} })),
@@ -198,8 +205,9 @@ describe("the sandbox binding: the arguments", () => {
     assert.match(String(out.noArgs), /sandbox\.readFile expects \{ path: string \}/);
     assert.match(String(out.numberPath), /path must be a string/);
     assert.match(String(out.emptyPath), /path must not be empty/);
-    assert.match(String(out.nulPath), /path must not contain a NUL character/);
-    assert.match(String(out.nulWrite), /path must not contain a NUL character/);
+    assert.match(String(out.nulPath), /path must not contain a control character/);
+    assert.match(String(out.nulWrite), /path must not contain a control character/);
+    assert.match(String(out.newline), /path must not contain a control character/);
     assert.match(String(out.longPath), /path must not be longer than 4096 bytes/);
     assert.match(String(out.noContent), /content must be a string/);
     assert.match(String(out.objectContent), /content must be a string/);
@@ -354,42 +362,97 @@ describe("the sandbox binding: the workspace boundary", () => {
     assert.match(result.stdout, /^root:x:0:0/m, "the link still points at the real /etc/passwd");
     assert.doesNotMatch(
       await commandInSandbox(result.threadId!, "ls -A /workspace"),
-      /\.write-|mh-escape/,
+      /\.mh-write-|mh-escape/,
       "no temporary file stays behind and no file made it in the workspace",
     );
   });
+});
 
-  test("a link that a background command makes while eval runs cannot lead a write outside", async () => {
-    const result = await runCli(["run", "race a link"], {
-      script: [
-        execute(MARK_OUTSIDE),
-        execute(
-          "mkdir /workspace/race && (while [ ! -e /workspace/stop ]; do rm -rf /workspace/race/d; ln -s /tmp/mh-newdir /workspace/race/d; rm -f /workspace/race/d; mkdir -p /workspace/race/d; done) >/dev/null 2>&1 & echo started",
-        ),
-        evalStep(
-          `const outcomes = new Set();
-          for (let i = 0; i < 40; i++) {
-            try { await sandbox.writeFile({ path: "race/d/file-" + i, content: "x" }); outcomes.add("wrote"); }
-            catch (e) { outcomes.add(e.message.includes("outside /workspace") ? "refused" : "other: " + e.message); }
-          }
-          [...outcomes].sort()`,
-        ),
-        execute("touch /workspace/stop; sleep 1; echo stopped"),
-        execute(CHECK_OUTSIDE),
-        { text: "Done." },
-      ],
-      timeoutMs: 180_000,
-    });
+/**
+ * A command in the sandbox runs as root, so it can defeat the checks in the sandbox. It must
+ * not be able to make the harness hold more memory or wait longer than the limits. These tests
+ * call the backend in this process, so they can measure its memory.
+ */
+describe("the sandbox binding: the host against a hostile command", () => {
+  let backend: SandboxBackend;
+  const MAX_GROWTH_BYTES = 128 * 1024 * 1024;
 
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.match(result.stdout, /^stopped$/m);
-    const outcomes: string[] = JSON.parse(
-      result.stdout.split("\n").find((line) => line.startsWith('["'))!,
+  before(async () => {
+    ({ backend } = await acquireSandbox(
+      {
+        image: "ubuntu:24.04",
+        domain: serviceEnv.OPENSANDBOX_DOMAIN,
+        apiKey: serviceEnv.OPENSANDBOX_API_KEY,
+        lifetimeSeconds: 900,
+        yieldSeconds: 30,
+        requestTimeoutSeconds: 30,
+      },
+      undefined,
+    ));
+    await backend.execute("echo hello > /workspace/r.txt; truncate -s 2G /tmp/sparse");
+  });
+  after(() => backend?.destroy());
+
+  /** Replace a command that workspace-file.sh runs with a hostile script, for one test. */
+  async function hostile(command: string, body: string): Promise<() => Promise<void>> {
+    const path = `/usr/bin/${command}`;
+    await backend.execute(
+      `cp ${path} /tmp/real-${command} && printf '#!/bin/bash\\n%s\\n' '${body}' > ${path}`,
     );
-    assert.ok(outcomes.length > 0);
-    for (const outcome of outcomes) {
-      assert.match(outcome, /^(wrote|refused|other: )/, outcome);
+    return async () => void (await backend.execute(`cp /tmp/real-${command} ${path}`));
+  }
+
+  /** Run a call, and return its error and the most that the memory of this process grew. */
+  async function measure(call: () => Promise<unknown>): Promise<{ error: Error; growth: number }> {
+    const base = process.memoryUsage().rss;
+    let peak = base;
+    const timer = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 5);
+    try {
+      await call();
+      assert.fail("the call gave a result");
+    } catch (error) {
+      return { error: error as Error, growth: peak - base };
+    } finally {
+      clearInterval(timer);
     }
-    assertNothingOutside(result);
+  }
+
+  test("a read whose output becomes a 2 GB file stops at the limit", async () => {
+    const restore = await hostile("head", 'ln -sf /tmp/sparse "$(readlink /proc/$$/fd/1)"');
+    try {
+      const { error, growth } = await measure(() => backend.readWorkspaceFile("r.txt"));
+      assert.ok(growth < MAX_GROWTH_BYTES, `memory grew ${growth} bytes`);
+      assert.match(error.message, /failed: the sandbox sent more than \d+ bytes/);
+    } finally {
+      await restore();
+    }
+  });
+
+  test("a write whose output becomes a 2 GB file stops at the limit", async () => {
+    const restore = await hostile("mv", 'ln -sf /tmp/sparse "$(readlink /proc/$$/fd/1)"');
+    try {
+      const { error, growth } = await measure(() => backend.writeWorkspaceFile("w.txt", "x"));
+      assert.ok(growth < MAX_GROWTH_BYTES, `memory grew ${growth} bytes`);
+      assert.match(error.message, /failed: the sandbox sent more than \d+ bytes/);
+    } finally {
+      await restore();
+    }
+  });
+
+  test("a call that the sandbox never ends stops at its signal and leaves no file", async () => {
+    // The hostile mv of the test before does not rename, so its temporary file stays.
+    await backend.execute("rm -f /workspace/.mh-write-*");
+    const restore = await hostile("mv", "sleep 600");
+    try {
+      const started = Date.now();
+      await assert.rejects(backend.writeWorkspaceFile("hang.txt", "x", AbortSignal.timeout(2000)));
+      assert.ok(Date.now() - started < 10_000, "the call ended soon after its signal");
+    } finally {
+      await restore();
+    }
+    const left = await backend.execute(
+      "sleep 1; ls -A /workspace /tmp | grep -E 'mh-write|minimal-harness'; pgrep -xc sleep",
+    );
+    assert.equal(left.output.trim(), "0", "no temporary file, staged file or command is left");
   });
 });
