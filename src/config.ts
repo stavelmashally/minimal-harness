@@ -11,13 +11,22 @@ const identifier = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be a valid
 // The binding tree names each tool server, so a name must not collide with `tools.describe`.
 const RESERVED_SERVER_NAMES = ["describe", "__proto__"];
 
+/**
+ * The gateway cuts each token out of the text that eval code gets. A short token is also
+ * plain text: a token of "abc" would cut every "abc" out of each tool result.
+ */
+export const MIN_TOKEN_LENGTH = 16;
+
 const toolServerSchema = z.strictObject({
   name: identifier.refine((name) => !RESERVED_SERVER_NAMES.includes(name), "is a reserved name"),
   description: z
     .string()
     .min(1)
     .refine((text) => !/[\r\n]/.test(text), "must be one line"),
-  url: z.url({ protocol: /^https?$/ }),
+  url: z.url({ protocol: /^https?$/ }).refine((url) => {
+    const { username, password } = new URL(url);
+    return username === "" && password === "";
+  }, "must not hold a user name or password. Put the token in the variable that tokenEnv names"),
   // The name of the variable that holds the token. The token itself never goes in the file.
   tokenEnv: identifier,
   // A server with no tools exposes nothing.
@@ -123,6 +132,15 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
   });
   const file = parse(fileConfigSchema, imported.default, `The config file ${path}`);
   const secrets = parse(envSchema, env, "The environment");
+
+  for (const server of file.toolServers) {
+    const token = env[server.tokenEnv];
+    if (token && token.length < MIN_TOKEN_LENGTH) {
+      throw new ConfigError(
+        `The token in ${server.tokenEnv} is shorter than ${MIN_TOKEN_LENGTH} characters. The gateway hides each token in the text that eval code gets, so a short token would garble that text.`,
+      );
+    }
+  }
 
   const model = await resolveModel(file.model, secrets, dirname(path));
   return {
