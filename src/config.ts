@@ -1,0 +1,99 @@
+import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { z } from "zod";
+import { scriptSchema, type Script } from "./scripted-model.ts";
+
+const fileConfigSchema = z.object({
+  model: z.discriminatedUnion("provider", [
+    z.object({ provider: z.literal("anthropic"), name: z.string().min(1) }),
+    z.object({ provider: z.literal("scripted"), script: z.string().min(1) }),
+  ]),
+  sandbox: z.object({
+    image: z.string().min(1),
+    lifetimeSeconds: z.number().int().positive(),
+    commandTimeoutSeconds: z.number().int().positive(),
+    requestTimeoutSeconds: z.number().int().positive(),
+  }),
+  limits: z.object({ maxModelCalls: z.number().int().positive() }),
+});
+
+export type FileConfig = z.input<typeof fileConfigSchema>;
+
+export const defineConfig = (config: FileConfig): FileConfig => config;
+
+const envSchema = z.object({
+  DATABASE_URL: z.string().min(1, "DATABASE_URL is not set"),
+  OPENSANDBOX_DOMAIN: z.string().min(1, "OPENSANDBOX_DOMAIN is not set"),
+  OPENSANDBOX_API_KEY: z.string().min(1, "OPENSANDBOX_API_KEY is not set"),
+  ANTHROPIC_API_KEY: z.string().optional(),
+});
+
+export type ModelConfig =
+  | { provider: "anthropic"; name: string; apiKey: string }
+  | { provider: "scripted"; script: Script };
+
+export interface Config {
+  readonly databaseUrl: string;
+  readonly model: ModelConfig;
+  readonly sandbox: {
+    readonly image: string;
+    readonly lifetimeSeconds: number;
+    readonly commandTimeoutSeconds: number;
+    readonly requestTimeoutSeconds: number;
+    readonly domain: string;
+    readonly apiKey: string;
+  };
+  readonly limits: { readonly maxModelCalls: number };
+}
+
+export class ConfigError extends Error {}
+
+const describe = (error: z.ZodError): string =>
+  error.issues.map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; ");
+
+const parse = <T extends z.ZodType>(schema: T, value: unknown, source: string): z.output<T> => {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new ConfigError(`${source} is not valid. ${describe(result.error)}`);
+  return result.data;
+};
+
+const defaultConfigPath = new URL("../harness.config.ts", import.meta.url).pathname;
+
+export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<Config> {
+  const path = env.HARNESS_CONFIG ? resolve(env.HARNESS_CONFIG) : defaultConfigPath;
+  const imported = await import(pathToFileURL(path).href).catch((error: unknown) => {
+    throw new ConfigError(`Cannot load the config file ${path}. ${String(error)}`);
+  });
+  const file = parse(fileConfigSchema, imported.default, `The config file ${path}`);
+  const secrets = parse(envSchema, env, "The environment");
+
+  const model = await resolveModel(file.model, secrets, dirname(path));
+  return {
+    databaseUrl: secrets.DATABASE_URL,
+    model,
+    sandbox: {
+      ...file.sandbox,
+      domain: secrets.OPENSANDBOX_DOMAIN,
+      apiKey: secrets.OPENSANDBOX_API_KEY,
+    },
+    limits: file.limits,
+  };
+}
+
+async function resolveModel(
+  model: z.output<typeof fileConfigSchema>["model"],
+  env: z.output<typeof envSchema>,
+  configDir: string,
+): Promise<ModelConfig> {
+  if (model.provider === "anthropic") {
+    if (!env.ANTHROPIC_API_KEY) throw new ConfigError("ANTHROPIC_API_KEY is not set");
+    return { provider: "anthropic", name: model.name, apiKey: env.ANTHROPIC_API_KEY };
+  }
+  const scriptPath = resolve(configDir, model.script);
+  const text = await readFile(scriptPath, "utf8").catch(() => {
+    throw new ConfigError(`Cannot read the script file ${scriptPath}`);
+  });
+  const script = parse(scriptSchema, JSON.parse(text), `The script file ${scriptPath}`);
+  return { provider: "scripted", script };
+}

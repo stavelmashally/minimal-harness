@@ -1,0 +1,10 @@
+[
+  {
+    "text": "I will make a file in the workspace.",
+    "toolCalls": [
+      { "name": "execute", "args": { "command": "pwd && echo hello > hello.txt && cat hello.txt" } }
+    ],
+    "expectTools": ["execute"]
+  },
+  { "text": "The file hello.txt is in the workspace." }
+]
