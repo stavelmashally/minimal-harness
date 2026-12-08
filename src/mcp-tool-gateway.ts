@@ -1,13 +1,13 @@
 import {
   Client,
-  fromJsonSchema,
   ProtocolError,
   SdkError,
   SdkErrorCode,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { randomUUID } from "node:crypto";
-import type { CallRecords } from "./call-records.ts";
+import { ArgumentChecker } from "./argument-check.ts";
+import type { CallEnd, CallRecords } from "./call-records.ts";
 import type { ToolServerConfig } from "./config.ts";
 import {
   GatewayError,
@@ -25,18 +25,27 @@ const CONNECT_TIMEOUT_MS = 5_000;
 /** After a failed connection, calls fail at once for this long, so a loop does not wait for each call. */
 const DOWN_COOLDOWN_MS = 10_000;
 
+/** An argument check that runs longer fails. A sane schema checks in microseconds. */
+const CHECK_TIMEOUT_MS = 2_000;
+
+/** One response of a tool server, a tool list or a tool result, can have this many bytes. */
+export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
 const REDACTED = "[redacted]";
 
 interface ToolInfo {
   readonly description: string | undefined;
   readonly inputSchema: JsonValue;
   readonly outputSchema: JsonValue | undefined;
-  readonly validate: ((value: unknown) => string | undefined) | undefined;
+  /** The key of the input schema in the argument checker. A new connection gives new keys. */
+  readonly schemaKey: string;
 }
 
 interface Connection {
   readonly client: Client;
   readonly tools: ReadonlyMap<string, ToolInfo>;
+  /** A response was larger than `MAX_RESPONSE_BYTES`, so the gateway closed the connection. */
+  readonly tooLarge: () => boolean;
 }
 
 interface ServerState {
@@ -81,10 +90,13 @@ export class McpToolGateway implements ToolGateway {
   private readonly env: NodeJS.ProcessEnv;
   private readonly records: CallRecords;
   private readonly inFlight = new Set<Promise<unknown>>();
+  private readonly checker = new ArgumentChecker(CHECK_TIMEOUT_MS);
+  private readonly secrets: RegExp | undefined;
 
   constructor(options: McpToolGatewayOptions) {
     this.env = options.env;
     this.records = options.records;
+    this.secrets = secretPattern(options.servers, options.env);
     for (const config of options.servers) {
       if (config.tools.length === 0) continue;
       this.byName.set(config.name, {
@@ -140,8 +152,12 @@ export class McpToolGateway implements ToolGateway {
   ): Promise<JsonValue> {
     const state = this.permittedServer(server);
     this.permittedTool(state, tool);
-    const running = this.record({ ...context, server, tool }, () =>
-      this.callPermitted(state, tool, args ?? {}, signal),
+    const running = this.callPermitted(
+      state,
+      tool,
+      args ?? {},
+      { ...context, server, tool },
+      signal,
     );
     this.inFlight.add(running);
     try {
@@ -153,6 +169,7 @@ export class McpToolGateway implements ToolGateway {
 
   async close(): Promise<void> {
     await Promise.allSettled(this.inFlight);
+    this.checker.close();
     const closing = [...this.byName.values()].map(async (state) => {
       const connection = await state.connection?.catch(() => undefined);
       await connection?.client.close().catch(() => undefined);
@@ -188,11 +205,22 @@ export class McpToolGateway implements ToolGateway {
     );
   }
 
-  /** Write `started` before the work, and the end state after it. */
-  private async record<T>(
+  /**
+   * Check the call, then write `started`, send the request, and write how it ended. A call
+   * that never went out has no row, so each row is a call that may have reached the server.
+   */
+  private async callPermitted(
+    state: ServerState,
+    tool: string,
+    args: unknown,
     call: { threadId: string; toolCallId: string; server: string; tool: string },
-    work: () => Promise<T>,
-  ): Promise<T> {
+    signal: AbortSignal,
+  ): Promise<JsonValue> {
+    const connection = await this.connected(state, signal);
+    const info = connection.tools.get(tool);
+    if (info === undefined) throw this.missingTool(state, tool);
+    await this.checkArguments(state, tool, info, args, signal);
+
     const callId = randomUUID();
     try {
       await this.records.start({ callId, ...call });
@@ -202,48 +230,65 @@ export class McpToolGateway implements ToolGateway {
         "The call record could not be written, so the call was not made.",
       );
     }
-    let state: "succeeded" | "failed" = "failed";
+    let end: CallEnd = "unknown";
     try {
-      const result = await work();
-      state = "succeeded";
-      return result;
-    } finally {
-      // A row that stays `started` is the safe reading: the call may have had an effect.
-      await this.records.end(callId, state).catch(() => undefined);
-    }
-  }
-
-  private async callPermitted(
-    state: ServerState,
-    tool: string,
-    args: unknown,
-    signal: AbortSignal,
-  ): Promise<JsonValue> {
-    const { client, tools } = await this.connected(state, signal);
-    const info = tools.get(tool);
-    if (info === undefined) throw this.missingTool(state, tool);
-    if (info.validate === undefined) {
-      throw new GatewayError(
-        "tool_error",
-        `The tool server "${state.config.name}" gave the tool "${tool}" an input schema that the gateway cannot check, so the call was not made.`,
-      );
-    }
-    const problem = info.validate(args);
-    if (problem !== undefined) {
-      throw new GatewayError(
-        "invalid_arguments",
-        `The arguments for tools.${state.config.name}.${tool} are not valid. ${problem}`,
-      );
-    }
-    try {
-      const result = await client.callTool(
+      const result = await connection.client.callTool(
         { name: tool, arguments: args as Record<string, unknown> },
         { signal, timeout: state.config.timeoutSeconds * 1000 },
       );
+      end = result.isError ? "failed" : "succeeded";
       return this.resultOf(state, tool, result);
     } catch (error) {
+      if (error instanceof ProtocolError) end = "failed";
+      if (connection.tooLarge()) {
+        this.reset(state);
+        throw this.tooLarge(state);
+      }
       throw this.failure(state, error, signal, state.config.timeoutSeconds);
+    } finally {
+      // If this write fails, the row stays `started`: the safe reading, since the call went out.
+      await this.records.end(callId, end).catch(() => undefined);
     }
+  }
+
+  private async checkArguments(
+    state: ServerState,
+    tool: string,
+    info: ToolInfo,
+    args: unknown,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const name = `tools.${state.config.name}.${tool}`;
+    const result = await abortable(
+      this.checker.check(info.schemaKey, info.inputSchema, args),
+      signal,
+    );
+    switch (result.kind) {
+      case "valid":
+        return;
+      case "invalid":
+        throw new GatewayError(
+          "invalid_arguments",
+          `The arguments for ${name} are not valid. ${this.scrub(result.problem)}`,
+        );
+      case "uncheckable":
+        throw new GatewayError(
+          "tool_error",
+          `The tool server "${state.config.name}" gave the tool "${tool}" an input schema that the gateway cannot check, so the call was not made.`,
+        );
+      case "stopped":
+        throw new GatewayError(
+          "tool_error",
+          `The arguments for ${name} could not be checked against its input schema, so the call was not made. ${result.reason}`,
+        );
+    }
+  }
+
+  private tooLarge(state: ServerState): GatewayError {
+    return new GatewayError(
+      "unavailable",
+      `A response of the tool server "${state.config.name}" was larger than ${MAX_RESPONSE_BYTES / 1024 / 1024} MiB, so the gateway closed the connection. The result of the call is unknown.`,
+    );
   }
 
   private resultOf(
@@ -345,18 +390,32 @@ export class McpToolGateway implements ToolGateway {
       );
     }
     const client = new Client({ name: "minimal-harness", version: "0.0.0" });
-    const connection = this.connectClient(client, url, token);
-    return connection.catch(async (error: unknown) => {
-      await client.close().catch(() => undefined);
-      throw error;
+    let tooLarge = false;
+    const fetch = cappedFetch(() => {
+      tooLarge = true;
+      // The request that waits on this response ends with the connection.
+      void client.close().catch(() => undefined);
     });
+    try {
+      const tools = await this.listTools(client, url, token, fetch);
+      return { client, tools, tooLarge: () => tooLarge };
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      throw tooLarge ? this.tooLarge(state) : error;
+    }
   }
 
-  private async connectClient(client: Client, url: string, token: string): Promise<Connection> {
+  private async listTools(
+    client: Client,
+    url: string,
+    token: string,
+    fetch: typeof globalThis.fetch,
+  ): Promise<Map<string, ToolInfo>> {
     const signal = AbortSignal.timeout(CONNECT_TIMEOUT_MS);
     const options = { signal, timeout: CONNECT_TIMEOUT_MS };
     const transport = new StreamableHTTPClientTransport(new URL(url), {
       requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      fetch,
     });
     await client.connect(transport, options);
     const tools = new Map<string, ToolInfo>();
@@ -368,21 +427,16 @@ export class McpToolGateway implements ToolGateway {
           description: tool.description,
           inputSchema: tool.inputSchema as JsonValue,
           outputSchema: tool.outputSchema as JsonValue | undefined,
-          validate: validatorOf(tool.inputSchema),
+          schemaKey: randomUUID(),
         });
       }
       cursor = page.nextCursor;
     } while (cursor !== undefined);
-    return { client, tools };
+    return tools;
   }
 
   private scrub(text: string): string {
-    let clean = text;
-    for (const { config } of this.byName.values()) {
-      const token = this.env[config.tokenEnv];
-      if (token) clean = clean.replaceAll(token, REDACTED);
-    }
-    return clean;
+    return this.secrets === undefined ? text : text.replace(this.secrets, REDACTED);
   }
 
   private scrubValue(value: JsonValue): JsonValue {
@@ -397,26 +451,77 @@ export class McpToolGateway implements ToolGateway {
   }
 }
 
-/** A function that returns the problems of a value, or `undefined` when it fits. `undefined` when the schema cannot be compiled. */
-function validatorOf(schema: unknown): ((value: unknown) => string | undefined) | undefined {
-  try {
-    const standard = fromJsonSchema(schema as Parameters<typeof fromJsonSchema>[0])["~standard"];
-    return (value) => {
-      const result = standard.validate(value);
-      if (result instanceof Promise) throw new Error("The schema validator is not synchronous.");
-      if (result.issues === undefined) return undefined;
-      return result.issues
-        .map((issue) => {
-          const path = (issue.path ?? [])
-            .map((part) => String(typeof part === "object" ? part.key : part))
-            .join(".");
-          return path === "" ? issue.message : `${path}: ${issue.message}`;
-        })
-        .join("; ");
-    };
-  } catch {
-    return undefined;
+/**
+ * A fetch whose response bodies end with an error after `MAX_RESPONSE_BYTES`. Cancelling the
+ * body closes the socket. `onTooLarge` runs once the limit is passed.
+ */
+function cappedFetch(onTooLarge: () => void): typeof globalThis.fetch {
+  return async (input, init) => {
+    const response = await globalThis.fetch(input, init);
+    if (response.body === null) return response;
+    let bytes = 0;
+    const capped = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength;
+          if (bytes <= MAX_RESPONSE_BYTES) return controller.enqueue(chunk);
+          onTooLarge();
+          controller.error(new Error(`The response is larger than ${MAX_RESPONSE_BYTES} bytes.`));
+        },
+      }),
+    );
+    return new Response(capped, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+}
+
+/**
+ * The forms of a secret in text: as is, URL-encoded, hex, and base64 at each of the three byte
+ * offsets that it can have inside a longer base64 text.
+ */
+const encodingsOf = (secret: string): string[] => {
+  const bytes = Buffer.from(secret, "utf8");
+  const forms = [
+    secret,
+    encodeURIComponent(secret),
+    bytes.toString("hex"),
+    bytes.toString("hex").toUpperCase(),
+  ];
+  for (const offset of [0, 1, 2]) {
+    const shifted = Buffer.concat([Buffer.alloc(offset), bytes]);
+    for (const encoding of ["base64", "base64url"] as const) {
+      const text = shifted.toString(encoding).replace(/=+$/, "");
+      // Keep the characters that depend on the secret bytes alone, not on what is next to them.
+      const first = Math.ceil((offset * 8) / 6);
+      const last = Math.floor(((offset + bytes.length) * 8) / 6);
+      forms.push(text.slice(first, last));
+    }
   }
+  return forms;
+};
+
+/**
+ * One pattern that finds each token, in each of its forms, and each query string of a server
+ * URL. The longest text comes first, so a token that holds another token leaves no tail.
+ */
+function secretPattern(
+  servers: readonly ToolServerConfig[],
+  env: NodeJS.ProcessEnv,
+): RegExp | undefined {
+  const secrets = new Set<string>();
+  for (const server of servers) {
+    const token = env[server.tokenEnv];
+    if (token) for (const form of encodingsOf(token)) secrets.add(form);
+    // A fetch error can print the URL, and its query string can hold a key.
+    const { search } = new URL(server.url);
+    if (search !== "") secrets.add(search);
+  }
+  const sorted = [...secrets].filter((text) => text !== "").sort((a, b) => b.length - a.length);
+  if (sorted.length === 0) return undefined;
+  return new RegExp(sorted.map((text) => RegExp.escape(text)).join("|"), "g");
 }
 
 export const createToolGateway = (options: McpToolGatewayOptions): ToolGateway =>

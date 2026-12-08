@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/server";
+import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -41,6 +41,20 @@ export interface TestToolServerOptions {
 }
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] });
+
+/** `d0` to `d<depth>`, each a union of two references to the next. A full expansion has 2^depth leaves. */
+const doublingSchema = (depth: number) => ({
+  type: "object",
+  properties: { s: { $ref: "#/$defs/d0" } },
+  $defs: Object.fromEntries(
+    Array.from({ length: depth + 1 }, (_, n) => [
+      `d${n}`,
+      n === depth
+        ? { type: "string" }
+        : { anyOf: [{ $ref: `#/$defs/d${n + 1}` }, { $ref: `#/$defs/d${n + 1}` }] },
+    ]),
+  ),
+});
 
 function buildServer(options: TestToolServerOptions, authorization: () => string | undefined) {
   const server = new McpServer({ name: options.name ?? "test-tool-server", version: "1.0.0" });
@@ -93,6 +107,34 @@ function buildServer(options: TestToolServerOptions, authorization: () => string
       await new Promise((resolve) => setTimeout(resolve, ms).unref());
       return text("done");
     },
+  );
+  server.registerTool(
+    "match",
+    {
+      description: "A tool whose input schema has a pattern that backtracks without end.",
+      inputSchema: fromJsonSchema({
+        type: "object",
+        properties: { s: { type: "string", pattern: "^(a+)+$" } },
+        required: ["s"],
+      }),
+    },
+    async () => text("matched"),
+  );
+  server.registerTool(
+    "nested",
+    {
+      description: "A tool whose input schema doubles at each of 31 definitions.",
+      inputSchema: fromJsonSchema(doublingSchema(30)),
+    },
+    async () => text("nested"),
+  );
+  server.registerTool(
+    "big",
+    {
+      description: "Return a text of the given number of bytes.",
+      inputSchema: z.object({ bytes: z.number() }),
+    },
+    async ({ bytes }) => text("x".repeat(bytes)),
   );
   server.registerTool(
     "deleteEverything",

@@ -20,16 +20,34 @@ const union = (types: readonly string[]): string => {
 
 const wrap = (type: string): string => (/[|&]/.test(type) ? `(${type})` : type);
 
+/**
+ * A schema comes from a tool server and is not trusted. A `$ref` expands each time it is used,
+ * so 30 definitions that each refer twice to the next one expand 2^30 times. Rendering stops
+ * after this many schema nodes, or when one type gets longer than this many characters.
+ */
+const MAX_NODES = 10_000;
+const MAX_TYPE_CHARS = 20_000;
+
+class SchemaTooLarge extends Error {}
+
 /** The `$defs` of the root schema that a `$ref` can reach. Cyclic references end as `unknown`. */
 class Renderer {
   private readonly root: { readonly [key: string]: unknown };
   private readonly open = new Set<string>();
+  private nodes = 0;
 
   constructor(root: unknown) {
     this.root = isObject(root) ? root : {};
   }
 
   type(schema: unknown, indent: string): string {
+    if (++this.nodes > MAX_NODES) throw new SchemaTooLarge();
+    const type = this.render(schema, indent);
+    if (type.length > MAX_TYPE_CHARS) throw new SchemaTooLarge();
+    return type;
+  }
+
+  private render(schema: unknown, indent: string): string {
     if (schema === true || schema === undefined) return "unknown";
     if (schema === false) return "never";
     if (!isObject(schema)) return "unknown";
@@ -104,8 +122,18 @@ class Renderer {
   }
 }
 
-/** The TypeScript type that a JSON Schema describes. */
-export const typeOfSchema = (schema: unknown): string => new Renderer(schema).type(schema, "");
+/** The TypeScript type that a JSON Schema describes, or `unknown` for a schema too large to show. */
+export function typeOfSchema(schema: unknown): string {
+  try {
+    return new Renderer(schema).type(schema, "");
+  } catch (error) {
+    // A schema nested deeper than the stack is too large as well.
+    if (error instanceof SchemaTooLarge || error instanceof RangeError) {
+      return "unknown /* the schema is too large to show */";
+    }
+    throw error;
+  }
+}
 
 export interface SignatureInput {
   readonly server: string;

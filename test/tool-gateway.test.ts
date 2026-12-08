@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
 import { CallRecords } from "../src/call-records.ts";
 import type { ToolServerConfig } from "../src/config.ts";
-import { createToolGateway } from "../src/mcp-tool-gateway.ts";
+import { createToolGateway, MAX_RESPONSE_BYTES } from "../src/mcp-tool-gateway.ts";
 import { GatewayError, type CallContext, type ToolGateway } from "../src/tool-gateway.ts";
 import { setupSchema } from "../src/threads.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";
@@ -36,7 +38,7 @@ const serverConfig = (overrides: Partial<ToolServerConfig> = {}): ToolServerConf
   description: "Test tools.",
   url: server.url,
   tokenEnv: "GATEWAY_TEST_TOKEN",
-  tools: ["echo", "add", "fail", "leak"],
+  tools: ["echo", "add", "fail", "leak", "slow", "match", "nested", "big"],
   timeoutSeconds: 30,
   ...overrides,
 });
@@ -48,6 +50,20 @@ function gatewayFor(config: ToolServerConfig, token: string | undefined = TOKEN)
     records: new CallRecords(pool),
   });
 }
+
+/** Run `work` and return how long it took, in milliseconds. */
+async function timed(work: () => Promise<unknown>): Promise<number> {
+  const start = performance.now();
+  await work();
+  return performance.now() - start;
+}
+
+const isGatewayError = (kind: string, pattern: RegExp) => (error: unknown) => {
+  assert.ok(error instanceof GatewayError, String(error));
+  assert.equal(error.kind, kind, error.message);
+  assert.match(error.message, pattern);
+  return true;
+};
 
 const newContext = (): CallContext => ({
   threadId: `thread-${randomUUID()}`,
@@ -133,9 +149,75 @@ describe("the tool gateway", () => {
       await gateway.close();
     }
     assert.equal(server.toolCalls().length, calls, "the tool server got no tool call");
-    const rows = await recordsOf(context);
-    assert.equal(rows.length, 5);
-    assert.ok(rows.every((row) => row.state === "failed" && row.ended_at !== null));
+    assert.deepEqual(await recordsOf(context), [], "a call that never went out has no row");
+  });
+
+  test("a schema pattern that backtracks without end fails the call within the check limit", async () => {
+    const gateway = gatewayFor(serverConfig());
+    const context = newContext();
+    const calls = server.toolCalls().length;
+    try {
+      const ms = await timed(() =>
+        assert.rejects(
+          gateway.call("docs", "match", { s: `${"a".repeat(33)}!` }, context, never),
+          isGatewayError("tool_error", /could not be checked .* did not end within 2000 ms/),
+        ),
+      );
+      assert.ok(ms < 4000, `the call ended after ${Math.round(ms)} ms`);
+      assert.equal(
+        await gateway.call("docs", "match", { s: "aaa" }, context, never),
+        "matched",
+        "the next check starts a new worker, and a normal pattern still validates",
+      );
+      await assert.rejects(
+        gateway.call("docs", "match", { s: "ab" }, context, never),
+        isGatewayError("invalid_arguments", /must match pattern/),
+      );
+    } finally {
+      await gateway.close();
+    }
+    assert.equal(server.toolCalls().length, calls + 1);
+  });
+
+  test("the eval time limit stops a call while its arguments are checked", async () => {
+    const gateway = gatewayFor(serverConfig());
+    try {
+      const ms = await timed(() =>
+        assert.rejects(
+          gateway.call(
+            "docs",
+            "match",
+            { s: `${"a".repeat(33)}!` },
+            newContext(),
+            AbortSignal.timeout(300),
+          ),
+          isGatewayError("aborted", /stopped/),
+        ),
+      );
+      assert.ok(ms < 1500, `the call ended after ${Math.round(ms)} ms`);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test("describe of a schema whose definitions double at each level ends at once", async () => {
+    const gateway = gatewayFor(serverConfig());
+    try {
+      let all: Awaited<ReturnType<ToolGateway["describe"]>> = [];
+      const ms = await timed(async () => {
+        const [nested] = await gateway.describe("docs", "nested", never);
+        assert.match(
+          nested!.signature,
+          /tools\.docs\.nested\(args\?: unknown \/\* the schema is too large to show \*\/\)/,
+        );
+        all = await gateway.describe("docs", undefined, never);
+      });
+      assert.ok(ms < 1000, `describe took ${Math.round(ms)} ms`);
+      const echo = all.find((tool) => tool.name === "echo");
+      assert.match(echo!.signature, /text: string;/, "the other tools keep their signatures");
+    } finally {
+      await gateway.close();
+    }
   });
 
   test("a tool error passes through as a tool error, with no token in it", async () => {
@@ -163,9 +245,159 @@ describe("the tool gateway", () => {
       assert.ok(add);
       console.log(add.signature);
       const all = await gateway.describe("docs", undefined, never);
-      assert.deepEqual(all.map((tool) => tool.name).sort(), ["add", "echo", "fail", "leak"]);
+      assert.deepEqual(all.map((tool) => tool.name).sort(), [
+        "add",
+        "big",
+        "echo",
+        "fail",
+        "leak",
+        "match",
+        "nested",
+        "slow",
+      ]);
     } finally {
       await gateway.close();
+    }
+  });
+
+  test("each row tells a call that the server answered from one whose result is unknown", async () => {
+    const gateway = gatewayFor(serverConfig());
+    const context = newContext();
+    try {
+      await gateway.call("docs", "echo", { text: "x" }, context, never);
+      await assert.rejects(gateway.call("docs", "fail", {}, context, never));
+      await assert.rejects(
+        gateway.call("docs", "slow", { ms: 5000 }, context, AbortSignal.timeout(300)),
+        isGatewayError("aborted", /stopped/),
+      );
+    } finally {
+      await gateway.close();
+    }
+    const states = (await recordsOf(context)).map((row) => row.state);
+    assert.deepEqual(states, ["succeeded", "failed", "unknown"]);
+  });
+
+  test("a call that times out at the tool server has the state unknown", async () => {
+    const gateway = gatewayFor(serverConfig({ timeoutSeconds: 0.3 }));
+    const context = newContext();
+    try {
+      await assert.rejects(
+        gateway.call("docs", "slow", { ms: 5000 }, context, never),
+        isGatewayError("unavailable", /did not answer within 0.3 seconds/),
+      );
+    } finally {
+      await gateway.close();
+    }
+    assert.deepEqual(
+      (await recordsOf(context)).map((row) => row.state),
+      ["unknown"],
+    );
+  });
+
+  test("a result larger than the response limit is a clear error, and the next call works", async () => {
+    const gateway = gatewayFor(serverConfig());
+    const context = newContext();
+    try {
+      assert.equal(
+        ((await gateway.call("docs", "big", { bytes: 1000 }, context, never)) as string).length,
+        1000,
+      );
+      await assert.rejects(
+        gateway.call("docs", "big", { bytes: MAX_RESPONSE_BYTES + 1 }, context, never),
+        isGatewayError("unavailable", /larger than 4 MiB, so the gateway closed the connection/),
+      );
+      assert.equal(
+        await gateway.call("docs", "echo", { text: "again" }, context, never),
+        "echo: again",
+      );
+    } finally {
+      await gateway.close();
+    }
+    assert.deepEqual(
+      (await recordsOf(context)).map((row) => row.state),
+      ["succeeded", "unknown", "succeeded"],
+    );
+  });
+});
+
+describe("the scrubber", () => {
+  test("a token that holds another token leaves no tail behind", async () => {
+    const long = `${TOKEN}-IJKLMNOP`;
+    const other = await startTestToolServer({ token: long });
+    const gateway = createToolGateway({
+      servers: [
+        serverConfig(),
+        { ...serverConfig(), name: "other", url: other.url, tokenEnv: "OTHER_TOKEN" },
+      ],
+      env: { GATEWAY_TEST_TOKEN: TOKEN, OTHER_TOKEN: long },
+      records: new CallRecords(pool),
+    });
+    try {
+      await assert.rejects(
+        gateway.call("other", "leak", {}, newContext(), never),
+        isGatewayError("tool_error", /the caller sent Bearer \[redacted\]$/),
+      );
+    } finally {
+      await gateway.close();
+      await other.close();
+    }
+  });
+
+  test("base64, hex and URL-encoded forms of a token are cut", async () => {
+    const token = `tok/${randomUUID()}+=?`;
+    const other = await startTestToolServer({ token });
+    const gateway = gatewayFor(serverConfig({ url: other.url }), token);
+    const bytes = Buffer.from(token);
+    const echoes = [
+      bytes.toString("base64"),
+      bytes.toString("base64url"),
+      bytes.toString("hex"),
+      bytes.toString("hex").toUpperCase(),
+      encodeURIComponent(token),
+      Buffer.from(`user:${token}`).toString("base64"),
+      Buffer.from(`ab${token}`).toString("base64url"),
+    ];
+    try {
+      for (const echo of echoes) {
+        const result = (await gateway.call(
+          "docs",
+          "echo",
+          { text: echo },
+          newContext(),
+          never,
+        )) as string;
+        assert.match(result, /\[redacted\]/, echo);
+        assert.ok(result.length < `echo: ${echo}`.length - 10, `${echo} -> ${result}`);
+      }
+    } finally {
+      await gateway.close();
+      await other.close();
+    }
+  });
+
+  test("a connect error never shows the query string of the server URL", async () => {
+    const http = createServer((request, response) => {
+      response.writeHead(500);
+      response.end(`no route for ${request.url}`);
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const { port } = http.address() as AddressInfo;
+    const gateway = gatewayFor(
+      serverConfig({ url: `http://127.0.0.1:${port}/mcp?key=query-secret-value` }),
+    );
+    try {
+      await assert.rejects(
+        gateway.call("docs", "echo", { text: "x" }, newContext(), never),
+        (error: unknown) => {
+          assert.ok(error instanceof GatewayError);
+          assert.match(error.message, /no route for \/mcp\[redacted\]/);
+          assert.ok(!error.message.includes("query-secret-value"));
+          return true;
+        },
+      );
+    } finally {
+      await gateway.close();
+      http.close();
     }
   });
 });

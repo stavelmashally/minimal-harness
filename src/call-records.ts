@@ -1,6 +1,17 @@
 import type pg from "pg";
 
-export type CallState = "started" | "succeeded" | "failed";
+/**
+ * `started`: written before the request goes out. A row that stays `started` is a call that
+ * was in flight when the harness stopped.
+ * `succeeded`: the tool server answered with a result.
+ * `failed`: the tool server answered with an error.
+ * `unknown`: the request went out and no usable answer came back: the eval time limit, the
+ * call timeout, a lost connection or a response over the size limit.
+ * A call that never went out (not permitted, bad arguments, server down) has no row.
+ */
+export type CallState = "started" | CallEnd;
+
+export type CallEnd = "succeeded" | "failed" | "unknown";
 
 export interface CallStart {
   readonly callId: string;
@@ -12,9 +23,9 @@ export interface CallStart {
 }
 
 /**
- * One row for each gateway tool call, in a table that the tool gateway owns. A row holds no
- * arguments, no result and no credential. `started` is written before the request goes out,
- * so a row that stays `started` is a call that may have had an effect (ADR 0004).
+ * One row for each gateway tool call that may have reached its tool server, in a table that
+ * the tool gateway owns. A row holds no arguments, no result and no credential. Each row that
+ * is not `succeeded` or `failed` is a call that may have had an effect (ADR 0004).
  */
 export class CallRecords {
   private readonly pool: pg.Pool;
@@ -33,7 +44,7 @@ export class CallRecords {
         tool text not null,
         started_at timestamptz not null default now(),
         ended_at timestamptz,
-        state text not null check (state in ('started', 'succeeded', 'failed'))
+        state text not null check (state in ('started', 'succeeded', 'failed', 'unknown'))
       )`);
     await this.pool.query(
       "create index if not exists gateway_calls_by_eval on gateway_calls (thread_id, tool_call_id)",
@@ -41,26 +52,17 @@ export class CallRecords {
   }
 
   async start(call: CallStart): Promise<void> {
-    await this.insert(call, "started");
-  }
-
-  /** A call that was refused before any request went out. It starts and ends at once. */
-  async refuse(call: CallStart): Promise<void> {
-    await this.insert(call, "failed");
-  }
-
-  async end(callId: string, state: Exclude<CallState, "started">): Promise<void> {
     await this.pool.query(
-      "update gateway_calls set state = $2, ended_at = now() where call_id = $1",
-      [callId, state],
+      `insert into gateway_calls (call_id, thread_id, tool_call_id, server, tool, state)
+       values ($1, $2, $3, $4, $5, 'started')`,
+      [call.callId, call.threadId, call.toolCallId, call.server, call.tool],
     );
   }
 
-  private async insert(call: CallStart, state: CallState): Promise<void> {
+  async end(callId: string, state: CallEnd): Promise<void> {
     await this.pool.query(
-      `insert into gateway_calls (call_id, thread_id, tool_call_id, server, tool, state, ended_at)
-       values ($1, $2, $3, $4, $5, $6::text, case when $6::text = 'started' then null else now() end)`,
-      [call.callId, call.threadId, call.toolCallId, call.server, call.tool, state],
+      "update gateway_calls set state = $2, ended_at = now() where call_id = $1",
+      [callId, state],
     );
   }
 }
