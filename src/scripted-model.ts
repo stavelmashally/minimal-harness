@@ -4,6 +4,7 @@ import {
 } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
+import { stampRetryable } from "@langchain/core/errors";
 import { z } from "zod";
 
 const stepSchema = z
@@ -15,6 +16,10 @@ const stepSchema = z
     expectTools: z.array(z.string()).optional(),
     expectInput: z.string().optional(),
     rejectInput: z.string().optional(),
+    /** The step fails this many times, then answers. */
+    failTimes: z.number().int().positive().optional(),
+    /** The failure is not transient, so a retry cannot help. */
+    failPermanently: z.boolean().optional(),
   })
   .refine((step) => step.text !== undefined || (step.toolCalls?.length ?? 0) > 0, {
     message: "a step needs text or tool calls",
@@ -32,6 +37,9 @@ const fillCommandId = (value: string, messages: BaseMessage[]): string => {
     );
   return value.replaceAll("{{command_id}}", ids.at(-1) ?? "");
 };
+
+/** Failed attempts per step. Retries happen inside one process, so process memory is enough. */
+const failedAttempts = new Map<number, number>();
 
 const toolName = (tool: unknown): string => {
   const named = tool as { name?: string; function?: { name?: string } };
@@ -66,6 +74,12 @@ export class ScriptedChatModel extends BaseChatModel {
     const step = this.script[index];
     if (step === undefined) {
       throw new Error(`The script has no step ${index}. A script must end with a text step.`);
+    }
+    const failed = failedAttempts.get(index) ?? 0;
+    if (step.failTimes !== undefined && failed < step.failTimes) {
+      failedAttempts.set(index, failed + 1);
+      const fault = new Error(`The scripted model fails on purpose (attempt ${failed + 1}).`);
+      throw step.failPermanently ? stampRetryable(fault, false) : fault;
     }
     if (step.expectTools !== undefined) {
       const expected = [...step.expectTools].sort().join(", ");

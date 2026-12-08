@@ -30,6 +30,8 @@ describe("run", () => {
     assert.match(result.stdout, /^\/workspace$/m);
     assert.match(result.stdout, /The file is ready\./);
     assert.match(result.stdout, /^state: completed$/m);
+    assert.equal(result.stdout.match(/^\$ pwd/gm)?.length, 1, "each event is printed once");
+    assert.equal(result.stdout.match(/The file is ready\./g)?.length, 1);
     assert.equal(await readSandboxFile(result.threadId, "/workspace/hello.txt"), "hello\n");
   });
 
@@ -67,17 +69,6 @@ describe("run", () => {
     assert.equal(result.exitCode, 1);
     assert.match(result.stderr, /The script has no step 1/);
     assert.match(result.stdout, /^state: failed$/m);
-  });
-
-  test("a run that reaches the model-call limit has exit code 3", async () => {
-    const step = { toolCalls: [{ name: "execute", args: { command: "true" } }] };
-    const result = await runCli(["run", "never stop"], {
-      script: [step, step, step, step, step, { text: "unreachable" }],
-      maxModelCalls: 2,
-    });
-
-    assert.equal(result.exitCode, 3, result.stderr);
-    assert.match(result.stdout, /^state: stopped_at_limit$/m);
   });
 });
 

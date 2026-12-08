@@ -2,6 +2,8 @@ import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { createDeepAgent, registerHarnessProfile } from "deepagents";
 import type { CodeRuntime } from "./code-runtime.ts";
 import { MAX_OUTPUT_CHARS } from "./eval-output.ts";
+import { modelCallLimitMiddleware, modelRetryMiddleware, toolErrorMiddleware } from "langchain";
+import type { Config } from "./config.ts";
 import type { HarnessModel } from "./model.ts";
 import { yieldPrompt } from "./process-manager.ts";
 import { WORKSPACE, type SandboxBackend } from "./sandbox.ts";
@@ -29,6 +31,7 @@ export function buildAgent(options: {
   yieldSeconds: number;
   checkpointer: BaseCheckpointSaver;
   codeRuntime: CodeRuntime;
+  limits: Config["limits"];
 }) {
   registerHarnessProfile(options.model.profileKey, {
     excludedTools: HIDDEN_TOOLS,
@@ -38,7 +41,27 @@ export function buildAgent(options: {
     model: options.model.chat,
     backend: options.backend,
     checkpointer: options.checkpointer,
+    middleware: [
+      // A tool error goes back to the model as a tool result. Without this, an error
+      // inside execute passes through the middleware of Deep Agents and fails the run.
+      toolErrorMiddleware({
+        onError: (error, { toolCall }) =>
+          `${toolCall.name} failed: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+      // Only model calls are tried again. A fault that the provider client marks as
+      // permanent (for example an authentication error) is not.
+      modelRetryMiddleware({
+        maxRetries: options.limits.modelAttempts - 1,
+        initialDelayMs: options.limits.retryBackoffMs,
+        onFailure: "error",
+      }),
+      modelCallLimitMiddleware({ runLimit: options.limits.maxModelCalls, exitBehavior: "error" }),
+    ],
     systemPrompt: `${SYSTEM_PROMPT} ${yieldPrompt(options.yieldSeconds)}`,
     tools: [options.codeRuntime.evalTool],
   });
 }
+
+/** The error that the model-call limit middleware throws. The package does not export the class. */
+export const isModelCallLimitError = (error: unknown): boolean =>
+  error instanceof Error && error.name === "ModelCallLimitMiddlewareError";

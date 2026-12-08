@@ -1,8 +1,7 @@
-import { GraphRecursionError } from "@langchain/langgraph";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { AIMessage, ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
-import { buildAgent } from "./agent.ts";
+import { buildAgent, isModelCallLimitError } from "./agent.ts";
 import type { Config } from "./config.ts";
 import { CodeRuntime } from "./code-runtime.ts";
 import { createModel } from "./model.ts";
@@ -15,11 +14,15 @@ import {
 import { setupSchema, ThreadStore } from "./threads.ts";
 import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
-/** One agent loop step is a model call plus a tool call, plus the start. */
-const recursionLimit = (maxModelCalls: number): number => 2 * maxModelCalls + 1;
+/**
+ * The nodes that make messages. A middleware node can return the whole state, so its
+ * update would show each earlier message again.
+ */
+const MESSAGE_NODES = new Set(["model_request", "tools"]);
 
 function* eventsOf(update: unknown): Generator<RunEvent> {
-  for (const nodeUpdate of Object.values(update as Record<string, unknown>)) {
+  for (const [node, nodeUpdate] of Object.entries(update as Record<string, unknown>)) {
+    if (!MESSAGE_NODES.has(node)) continue;
     const messages = (nodeUpdate as { messages?: unknown } | null)?.messages;
     if (!Array.isArray(messages)) continue;
     for (const message of messages) {
@@ -51,11 +54,27 @@ function* eventsOf(update: unknown): Generator<RunEvent> {
   }
 }
 
+/**
+ * The graph input of a new run: the prompt, and a per-run model-call count of zero.
+ *
+ * The count lives in the graph state, and the model-call limit middleware resets it only
+ * after a run that ends well. A run that stopped at the limit or failed would leave the
+ * count behind, and the next run on the thread would stop at once. So each new run sets it.
+ *
+ * A resume (ticket #5) invokes the graph with no new input, to continue the run that stopped.
+ * It must not use this function, so that the count carries over and the limit holds for the
+ * whole run.
+ */
+const inputOfNewRun = (content: string) => ({
+  messages: [{ role: "user", content }],
+  runModelCallCount: 0,
+});
+
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 const outcomeOf = (error: unknown): RunOutcome =>
-  error instanceof GraphRecursionError ? "stopped_at_limit" : "failed";
+  isModelCallLimitError(error) ? "stopped_at_limit" : "failed";
 
 export async function* run(
   config: Config,
@@ -91,15 +110,13 @@ export async function* run(
         yieldSeconds: config.sandbox.yieldSeconds,
         checkpointer,
         codeRuntime,
+        limits: config.limits,
       });
-      const updates = await agent.stream(
-        { messages: [{ role: "user", content: input }] },
-        {
-          configurable: { thread_id: threadId },
-          streamMode: "updates",
-          recursionLimit: recursionLimit(config.limits.maxModelCalls),
-        },
-      );
+      const updates = await agent.stream(inputOfNewRun(input), {
+        configurable: { thread_id: threadId },
+        streamMode: "updates",
+        recursionLimit: Number.MAX_SAFE_INTEGER,
+      });
       for await (const update of updates) yield* eventsOf(update);
     } catch (caught) {
       outcome = outcomeOf(caught);

@@ -22,6 +22,10 @@ export interface CliOptions {
   /** Replace the model with a scripted model that replays these steps. */
   script?: Script;
   maxModelCalls?: number;
+  /** Attempts for one model call. The default is 3. */
+  modelAttempts?: number;
+  /** Raw text for the script file, to test a file that cannot be parsed. */
+  scriptText?: string;
   /** Seconds of the yield window. `null` leaves it out, so the default applies. */
   yieldSeconds?: number | null;
   /** The sandbox lifetime in the configuration. The default is one hour. */
@@ -38,15 +42,17 @@ export interface RunningCli {
   result: Promise<CliResult>;
 }
 
+/** The backoff is short, so that a test of the retry is fast. */
+const RETRY_BACKOFF_MS = 10;
+
 function writeScriptedConfig(
-  script: Script,
-  maxModelCalls: number,
+  options: CliOptions & { script: Script },
   yieldSeconds: number | null,
   lifetimeSeconds: number,
   evalTimeoutSeconds: number,
 ): string {
   const dir = mkdtempSync(join(tmpdir(), "harness-test-"));
-  writeFileSync(join(dir, "script.json"), JSON.stringify(script));
+  writeFileSync(join(dir, "script.json"), options.scriptText ?? JSON.stringify(options.script));
   const configPath = join(dir, "harness.config.ts");
   writeFileSync(
     configPath,
@@ -54,7 +60,7 @@ function writeScriptedConfig(
 export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
   sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
-  limits: { maxModelCalls: ${maxModelCalls}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
+  limits: { maxModelCalls: ${options.maxModelCalls ?? 200}, modelAttempts: ${options.modelAttempts ?? 3}, retryBackoffMs: ${RETRY_BACKOFF_MS}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
 });
 `,
   );
@@ -63,12 +69,12 @@ export default defineConfig({
 
 /** Start the CLI as a child process against the services of the Compose file. */
 export function startCli(args: string[], options: CliOptions = {}): RunningCli {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...serviceEnv, ...options.env };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...serviceEnv };
   delete env.HARNESS_CONFIG;
+  Object.assign(env, options.env);
   if (options.script) {
     env.HARNESS_CONFIG = writeScriptedConfig(
-      options.script,
-      options.maxModelCalls ?? 200,
+      { ...options, script: options.script },
       options.yieldSeconds === undefined ? 2 : options.yieldSeconds,
       options.lifetimeSeconds ?? 3600,
       options.evalTimeoutSeconds ?? 60,

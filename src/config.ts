@@ -4,19 +4,23 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { scriptSchema, type Script } from "./scripted-model.ts";
 
-const fileConfigSchema = z.object({
+// Strict at every level: a typo such as `limits.maxModelCall` must be an error, because a
+// default fills the setting that the operator meant to change.
+const fileConfigSchema = z.strictObject({
   model: z.discriminatedUnion("provider", [
-    z.object({ provider: z.literal("anthropic"), name: z.string().min(1) }),
-    z.object({ provider: z.literal("scripted"), script: z.string().min(1) }),
+    z.strictObject({ provider: z.literal("anthropic"), name: z.string().min(1) }),
+    z.strictObject({ provider: z.literal("scripted"), script: z.string().min(1) }),
   ]),
-  sandbox: z.object({
+  sandbox: z.strictObject({
     image: z.string().min(1),
     lifetimeSeconds: z.number().int().positive(),
     yieldSeconds: z.number().int().positive().default(30),
     requestTimeoutSeconds: z.number().int().positive(),
   }),
-  limits: z.object({
-    maxModelCalls: z.number().int().positive(),
+  limits: z.strictObject({
+    maxModelCalls: z.number().int().positive().default(200),
+    modelAttempts: z.number().int().positive().default(3),
+    retryBackoffMs: z.number().int().nonnegative().default(1000),
     // A day is far above any sensible limit. setTimeout overflows at about 24.8 days.
     evalTimeoutSeconds: z.number().positive().max(86_400).default(60),
   }),
@@ -34,7 +38,7 @@ const envSchema = z.object({
 });
 
 export type ModelConfig =
-  | { provider: "anthropic"; name: string; apiKey: string }
+  | { provider: "anthropic"; name: string; apiKey: string | undefined }
   | { provider: "scripted"; script: Script };
 
 export interface Config {
@@ -48,13 +52,24 @@ export interface Config {
     readonly domain: string;
     readonly apiKey: string;
   };
-  readonly limits: { readonly maxModelCalls: number; readonly evalTimeoutSeconds: number };
+  readonly limits: {
+    readonly maxModelCalls: number;
+    readonly modelAttempts: number;
+    readonly retryBackoffMs: number;
+    readonly evalTimeoutSeconds: number;
+  };
 }
 
 export class ConfigError extends Error {}
 
 const describe = (error: z.ZodError): string =>
-  error.issues.map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; ");
+  error.issues
+    .flatMap((issue) =>
+      issue.code === "unrecognized_keys"
+        ? issue.keys.map((key) => `${[...issue.path, key].join(".")} is not a setting`)
+        : [`${issue.path.join(".") || "value"}: ${issue.message}`],
+    )
+    .join("; ");
 
 const parse = <T extends z.ZodType>(schema: T, value: unknown, source: string): z.output<T> => {
   const result = schema.safeParse(value);
@@ -91,13 +106,18 @@ async function resolveModel(
   configDir: string,
 ): Promise<ModelConfig> {
   if (model.provider === "anthropic") {
-    if (!env.ANTHROPIC_API_KEY) throw new ConfigError("ANTHROPIC_API_KEY is not set");
     return { provider: "anthropic", name: model.name, apiKey: env.ANTHROPIC_API_KEY };
   }
   const scriptPath = resolve(configDir, model.script);
   const text = await readFile(scriptPath, "utf8").catch(() => {
     throw new ConfigError(`Cannot read the script file ${scriptPath}`);
   });
-  const script = parse(scriptSchema, JSON.parse(text), `The script file ${scriptPath}`);
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw new ConfigError(`The script file ${scriptPath} is not valid JSON. ${String(error)}`);
+  }
+  const script = parse(scriptSchema, json, `The script file ${scriptPath}`);
   return { provider: "scripted", script };
 }
