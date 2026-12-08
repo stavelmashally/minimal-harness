@@ -33,11 +33,20 @@ const errorText = (error: unknown): string => {
 const waiting = new Map<number, { resolve: (reply: string) => void }>();
 const failureReply = (message: string): string => JSON.stringify({ ok: false, message });
 let lastCallId = 0;
+/** The host calls of the eval call that runs now. */
+let callsThisEval = 0;
 
 /** The one function that the VM can use to reach the host. The prelude hides it from the eval code. */
 const hostCall = tool(
   ({ path, args }) =>
     new Promise<string>((resolve) => {
+      if (++callsThisEval > MAX_HOST_CALLS_PER_EVAL) {
+        return resolve(
+          failureReply(
+            `One eval call can make at most ${MAX_HOST_CALLS_PER_EVAL} calls to tools and the other bindings, so ${path.join(".")} was not called. Start a new eval call to make more.`,
+          ),
+        );
+      }
       let argsJson: string;
       try {
         argsJson = JSON.stringify(args ?? null) ?? "null";
@@ -100,7 +109,8 @@ undefined`;
 const session = new ReplSession("code-runtime", {
   tools: [hostCall],
   captureConsole: false,
-  maxPtcCalls: MAX_HOST_CALLS_PER_EVAL,
+  // The limit is counted above, so that its error names no internals of the code runtime.
+  maxPtcCalls: null,
   memoryLimitBytes: init.memoryLimitBytes,
   maxStackSizeBytes: init.maxStackSizeBytes,
 });
@@ -138,6 +148,7 @@ async function reportEval(code: string): Promise<void> {
 
 port.on("message", (message: ToWorker) => {
   if (message.type === "eval") {
+    callsThisEval = 0;
     void reportEval(message.code);
     return;
   }

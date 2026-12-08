@@ -7,7 +7,9 @@ const DESCRIBE_USAGE =
 const describeBinding =
   (gateway: ToolGateway): HostFunction =>
   async (args, signal) => {
-    const [server, tool] = Array.isArray(args) ? args : [args];
+    const [server, given] = Array.isArray(args) ? args : [args];
+    // Eval code that passes `undefined` sends `null`, since the arguments travel as JSON.
+    const tool: unknown = given ?? undefined;
     if (typeof server !== "string" || (tool !== undefined && typeof tool !== "string")) {
       throw new Error(DESCRIBE_USAGE);
     }
