@@ -86,6 +86,14 @@ Before a run starts, the CLI checks Postgres, OpenSandbox (with `OPENSANDBOX_API
 
 Variables last for one run. The code has no network, no host files, no host process and no environment variables. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, at most 86400, wall-clock time) is stopped with a tool error. If the code runtime stops for another reason (for example out of memory), the call also gets a tool error. In both cases the variables of the run are lost, and the next `eval` call starts a new code runtime. Calls run one at a time.
 
+#### The sandbox binding
+
+Eval code has one way to reach files: the `sandbox` global. `await sandbox.readFile({ path })` returns the text of a file, and `await sandbox.writeFile({ path, content })` writes a file, makes its missing parent folders, and returns `{ path, bytes }`. A relative path starts in `/workspace`. A file that eval code writes is there for the next `execute` command, and the other way round. Use it to move a large result to a file and keep it out of the model context. The binding has no function that lists, deletes or runs anything.
+
+Only `/workspace` is reachable. The sandbox decides this on the real path of the file, so `..`, an absolute path, and a symbolic link in any part of the path all count. A path that leads outside, or a write to `/workspace` itself, gives an error and does nothing. One read or write moves at most 4 MiB (4,194,304 bytes of UTF-8), because the code runtime stops when many large calls run at once. A file that is not valid UTF-8, a directory, and a missing file give their own errors.
+
+The sandbox does not protect itself from its own commands. A command that runs at the same time can still change a link while a call runs. It cannot make a call reach outside `/workspace`: the call checks each folder after it enters it, and it checks the open file before a read. A hard link inside `/workspace` to a file outside is a file of the workspace.
+
 ### Run without a model key
 
 A scripted model can replace the real model. The script in `examples/hello.script.json` makes one file and ends. Set `HARNESS_CONFIG=examples/scripted.config.ts` in `.env`, or on the command line:

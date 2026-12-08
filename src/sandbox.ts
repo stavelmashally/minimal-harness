@@ -62,8 +62,8 @@ type FileVerdict =
   | (Extract<WorkspaceResolution, { kind: "inside" }> & { status: FileStatus });
 
 /** Read the one line that workspace-file.sh prints. */
-function parseVerdict(output: string): FileVerdict {
-  const text = output.trim();
+function parseVerdict(output: string, path: string): FileVerdict {
+  const text = output;
   const outside = /^outside ([\s\S]*)$/.exec(text);
   if (outside) return { kind: "outside", reason: outside[1]! };
   const inside =
@@ -72,10 +72,8 @@ function parseVerdict(output: string): FileVerdict {
     return { kind: "inside", realPath: inside[2]!, status: inside[1] as FileStatus };
   }
   const fault = /^error ([\s\S]*)$/.exec(text);
-  throw new WorkspaceFileError(
-    "failed",
-    fault ? fault[1]! : `the sandbox gave no answer (${text.slice(0, 100)})`,
-  );
+  const why = fault ? fault[1]! : `the sandbox gave no answer (${text.slice(0, 100)})`;
+  throw new WorkspaceFileError("failed", `${JSON.stringify(path)} failed: ${why}.`);
 }
 
 /** The error of a verdict that is not a success. */
@@ -196,7 +194,7 @@ class OpenSandboxBackend extends BaseSandbox {
       undefined,
       signal,
     );
-    return parseVerdict(run.logs.stdout.map((message) => message.text).join(""));
+    return parseVerdict(run.logs.stdout.map((message) => message.text).join(""), path);
   }
 
   async execute(command: string): Promise<ExecuteResponse> {
