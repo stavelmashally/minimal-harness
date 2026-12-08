@@ -6,6 +6,84 @@ Minimal Harness is a single-tenant, self-hosted agent harness. The agent works t
 
 The design is complete. The implementation is in progress, and there is no release. The [spec](https://github.com/stavelmashally/minimal-harness/issues/1) lists the tickets and their state.
 
+## Set up and first run
+
+You need only Docker with Compose. You do not need Node.js.
+
+1. Copy the example environment file: `cp .env.example .env`
+2. Open `.env` and set `ANTHROPIC_API_KEY`.
+3. Start the services: `docker compose up -d --wait`
+
+The first start pulls the images. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger and a step that pulls the sandbox images.
+
+Start a run:
+
+```sh
+docker compose run --rm harness run "Write hello to hello.txt and show the file"
+```
+
+The CLI prints the agent text, each command and its output as they occur. At the start and at the end it prints the thread ID. At the end it prints the state of the run:
+
+```text
+thread: 2e77078e-d386-4cca-beba-57f1eea23720
+I will make a file in the workspace.
+$ pwd && echo hello > hello.txt && cat hello.txt
+/workspace
+hello
+
+[Command succeeded with exit code 0]
+The file hello.txt is in the workspace.
+thread: 2e77078e-d386-4cca-beba-57f1eea23720
+state: completed
+```
+
+The exit code of the CLI shows the state:
+
+| State | Exit code |
+|---|---|
+| `completed` | 0 |
+| `failed` | 1 |
+| Bad arguments or bad configuration | 2 |
+| `stopped_at_limit` | 3 |
+
+### Run without a model key
+
+A scripted model can replace the real model. The script in `examples/hello.script.json` makes one file and ends. Set `HARNESS_CONFIG=examples/scripted.config.ts` in `.env`, or on the command line:
+
+```sh
+HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "make a file"
+```
+
+### Configuration
+
+`harness.config.ts` sets the model, the sandbox image and the limits. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
+
+### Stop
+
+- `docker compose down` stops the services. The Postgres data stays in a named volume.
+- `docker compose down --volumes` also deletes the data.
+- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. Remove them with `docker rm -f $(docker ps -aq --filter label=opensandbox.io/id)`.
+
+## Develop
+
+You need Node.js 26 and pnpm. The versions are pinned in `.nvmrc` and in `packageManager` in `package.json`.
+
+```sh
+pnpm install
+docker compose up -d --wait
+pnpm test
+```
+
+| Command | What it does |
+|---|---|
+| `pnpm typecheck` | Checks the types with `tsc`. |
+| `pnpm lint` | Runs `oxlint`. |
+| `pnpm format` | Formats the code with `oxfmt`. |
+| `pnpm format:check` | Checks the format. |
+| `pnpm test` | Starts the CLI as a child process against the services of the Compose file, with a scripted model. |
+
+The tests need the Compose services. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test.
+
 ## Documents
 
 | Document | Contents |
