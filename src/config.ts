@@ -4,18 +4,20 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { scriptSchema, type Script } from "./scripted-model.ts";
 
-const fileConfigSchema = z.object({
+// Strict at every level: a typo such as `limits.maxModelCall` must be an error, because a
+// default fills the setting that the operator meant to change.
+const fileConfigSchema = z.strictObject({
   model: z.discriminatedUnion("provider", [
-    z.object({ provider: z.literal("anthropic"), name: z.string().min(1) }),
-    z.object({ provider: z.literal("scripted"), script: z.string().min(1) }),
+    z.strictObject({ provider: z.literal("anthropic"), name: z.string().min(1) }),
+    z.strictObject({ provider: z.literal("scripted"), script: z.string().min(1) }),
   ]),
-  sandbox: z.object({
+  sandbox: z.strictObject({
     image: z.string().min(1),
     lifetimeSeconds: z.number().int().positive(),
     yieldSeconds: z.number().int().positive().default(30),
     requestTimeoutSeconds: z.number().int().positive(),
   }),
-  limits: z.object({
+  limits: z.strictObject({
     maxModelCalls: z.number().int().positive().default(200),
     modelAttempts: z.number().int().positive().default(3),
     retryBackoffMs: z.number().int().nonnegative().default(1000),
@@ -61,7 +63,13 @@ export interface Config {
 export class ConfigError extends Error {}
 
 const describe = (error: z.ZodError): string =>
-  error.issues.map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; ");
+  error.issues
+    .flatMap((issue) =>
+      issue.code === "unrecognized_keys"
+        ? issue.keys.map((key) => `${[...issue.path, key].join(".")} is not a setting`)
+        : [`${issue.path.join(".") || "value"}: ${issue.message}`],
+    )
+    .join("; ");
 
 const parse = <T extends z.ZodType>(schema: T, value: unknown, source: string): z.output<T> => {
   const result = schema.safeParse(value);

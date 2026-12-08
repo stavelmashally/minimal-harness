@@ -54,6 +54,22 @@ function* eventsOf(update: unknown): Generator<RunEvent> {
   }
 }
 
+/**
+ * The graph input of a new run: the prompt, and a per-run model-call count of zero.
+ *
+ * The count lives in the graph state, and the model-call limit middleware resets it only
+ * after a run that ends well. A run that stopped at the limit or failed would leave the
+ * count behind, and the next run on the thread would stop at once. So each new run sets it.
+ *
+ * A resume (ticket #5) invokes the graph with no new input, to continue the run that stopped.
+ * It must not use this function, so that the count carries over and the limit holds for the
+ * whole run.
+ */
+const inputOfNewRun = (content: string) => ({
+  messages: [{ role: "user", content }],
+  runModelCallCount: 0,
+});
+
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -96,14 +112,11 @@ export async function* run(
         codeRuntime,
         limits: config.limits,
       });
-      const updates = await agent.stream(
-        { messages: [{ role: "user", content: input }] },
-        {
-          configurable: { thread_id: threadId },
-          streamMode: "updates",
-          recursionLimit: Number.MAX_SAFE_INTEGER,
-        },
-      );
+      const updates = await agent.stream(inputOfNewRun(input), {
+        configurable: { thread_id: threadId },
+        streamMode: "updates",
+        recursionLimit: Number.MAX_SAFE_INTEGER,
+      });
       for await (const update of updates) yield* eventsOf(update);
     } catch (caught) {
       outcome = outcomeOf(caught);

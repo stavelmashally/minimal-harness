@@ -95,6 +95,72 @@ describe("model-call limit", () => {
   });
 });
 
+describe("the model-call limit belongs to one run", () => {
+  test("a thread continues after a run that stopped at the limit", async () => {
+    const stopped = [execute("echo one"), execute("echo two")];
+    const first = await runCli(["run", "stop at the limit"], {
+      script: [...stopped, { text: "unreachable" }],
+      maxModelCalls: 2,
+    });
+    assert.equal(first.exitCode, 3, first.stderr);
+    assert.ok(first.threadId);
+
+    const second = await runCli(["run", "carry on", "--thread", first.threadId], {
+      script: [...stopped, execute("echo three"), { text: "Done." }],
+      maxModelCalls: 2,
+    });
+
+    assert.equal(second.exitCode, 0, second.stderr);
+    assert.match(second.stdout, /^three$/m);
+    assert.match(second.stdout, /^state: completed$/m);
+  });
+
+  test("a thread continues after a failed run", async () => {
+    const first = await runCli(["run", "fail after one call"], {
+      script: [execute("echo one"), { text: "unreachable", failTimes: 1, failPermanently: true }],
+      maxModelCalls: 2,
+    });
+    assert.equal(first.exitCode, 1, first.stderr);
+    assert.ok(first.threadId);
+
+    const second = await runCli(["run", "try again", "--thread", first.threadId], {
+      script: [execute("echo one"), execute("echo two"), { text: "Done." }],
+      maxModelCalls: 2,
+    });
+
+    assert.equal(second.exitCode, 0, second.stderr);
+    assert.match(second.stdout, /^two$/m);
+    assert.match(second.stdout, /^state: completed$/m);
+  });
+
+  test("a continued run is still held to the limit", async () => {
+    const first = await runCli(["run", "finish"], {
+      script: [execute("echo one"), { text: "Done." }],
+      maxModelCalls: 2,
+    });
+    assert.equal(first.exitCode, 0, first.stderr);
+    assert.ok(first.threadId);
+
+    const second = await runCli(["run", "never stop", "--thread", first.threadId], {
+      script: [
+        execute("echo one"),
+        { text: "Done." },
+        execute("echo two"),
+        execute("echo three"),
+        execute("echo four"),
+        { text: "unreachable" },
+      ],
+      maxModelCalls: 2,
+    });
+
+    assert.equal(second.exitCode, 3, second.stderr);
+    assert.match(second.stdout, /^two$/m);
+    assert.match(second.stdout, /^three$/m);
+    assert.doesNotMatch(second.stdout, /^four$/m);
+    assert.match(second.stdout, /^state: stopped_at_limit$/m);
+  });
+});
+
 describe("tool errors", () => {
   test("a sandbox that disappears in the middle of a command goes back to the model", async () => {
     const cli = startCli(["run", "lose the sandbox"], {
@@ -105,9 +171,12 @@ describe("tool errors", () => {
     await destroySandboxOf(threadId);
     const result = await cli.result;
 
-    assert.equal(result.exitCode, 0, result.stderr);
+    // The tool error goes back to the model, and the run goes on. At its end the run cannot
+    // renew the sandbox that is gone, and a failed renewal fails the run (thread life).
     assert.match(result.stdout, /execute failed: /);
     assert.match(result.stdout, /The command failed\./);
-    assert.match(result.stdout, /^state: completed$/m);
+    assert.equal(result.exitCode, 1, result.stderr);
+    assert.match(result.stderr, /Sandbox .* not found/);
+    assert.match(result.stdout, /^state: failed$/m);
   });
 });

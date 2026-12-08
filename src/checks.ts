@@ -1,3 +1,4 @@
+import http from "node:http";
 import pg from "pg";
 import type { Config } from "./config.ts";
 
@@ -17,7 +18,16 @@ export interface StartProblem {
   readonly fix: string;
 }
 
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** The text of an error. Node gives a refused connection to `localhost` as an `AggregateError` with no message. */
+const reason = (error: unknown): string => {
+  if (!(error instanceof Error)) return String(error);
+  const parts =
+    error.message === "" && error instanceof AggregateError
+      ? error.errors.map((inner) => (inner instanceof Error ? inner.message : String(inner)))
+      : [error.message];
+  const text = [...new Set(parts.filter((part) => part !== ""))].join("; ");
+  return text || (error as { code?: string }).code || error.name;
+};
 
 const postgres: Check = {
   service: "Postgres",
@@ -33,7 +43,7 @@ const postgres: Check = {
     } catch (error) {
       return {
         ok: false,
-        problem: `Postgres is not reachable. ${reason(error)}`,
+        problem: `Postgres is not reachable. ${reason(error)}.`,
         fix: "Start the services with `docker compose up -d --wait`, or correct DATABASE_URL.",
       };
     } finally {
@@ -42,19 +52,66 @@ const postgres: Check = {
   },
 };
 
+/**
+ * One GET with `node:http`. When the time is up, `destroy` ends the socket at once, also while
+ * it still connects. The `fetch` of Node leaves a pending connect open for its own 10 s limit
+ * after an abort, and that keeps the process alive after the error is printed.
+ */
+function get(
+  url: URL,
+  headers: Record<string, string>,
+  timeoutMs: number,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const request = http.get(url, { headers }, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk: string) => {
+        if (body.length < 1000) body += chunk;
+      });
+      response.on("end", () => {
+        clearTimeout(timer);
+        resolve({ status: response.statusCode ?? 0, body });
+      });
+      response.on("error", reject);
+    });
+    const timer = setTimeout(
+      () => request.destroy(new Error(`No answer after ${timeoutMs / 1000} seconds`)),
+      timeoutMs,
+    );
+    request.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
 const openSandbox: Check = {
   service: "OpenSandbox",
   async run(config) {
-    const url = `http://${config.sandbox.domain}/health`;
+    // The health endpoint needs no key, so it cannot show a wrong key. Listing needs the key.
+    const url = new URL(`http://${config.sandbox.domain}/v1/sandboxes?pageSize=1`);
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) });
-      if (!response.ok) throw new Error(`${url} answered with status ${response.status}.`);
+      const { status, body } = await get(
+        url,
+        { "OPEN-SANDBOX-API-KEY": config.sandbox.apiKey },
+        CONNECT_TIMEOUT_MS,
+      );
+      if (status === 401 || status === 403) {
+        return {
+          ok: false,
+          problem: `OpenSandbox at ${config.sandbox.domain} refused OPENSANDBOX_API_KEY (status ${status}).`,
+          fix: "Set OPENSANDBOX_API_KEY in .env to the key that the OpenSandbox server uses.",
+        };
+      }
+      if (status < 200 || status >= 300) {
+        throw new Error(`${url.origin} answered with status ${status}. ${body.slice(0, 200)}`);
+      }
       return { ok: true };
     } catch (error) {
-      const cause = error instanceof Error && error.cause ? ` ${reason(error.cause)}` : "";
       return {
         ok: false,
-        problem: `OpenSandbox is not reachable at ${config.sandbox.domain}. ${reason(error)}${cause}`,
+        problem: `OpenSandbox is not reachable at ${config.sandbox.domain}. ${reason(error)}.`,
         fix: "Start the services with `docker compose up -d --wait`, or correct OPENSANDBOX_DOMAIN.",
       };
     }
