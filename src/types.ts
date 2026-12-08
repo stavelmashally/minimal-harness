@@ -4,6 +4,9 @@ export type ThreadId = string & { readonly __brand: "ThreadId" };
 
 export const newThreadId = (): ThreadId => randomUUID() as ThreadId;
 
+/** The operator asked for something that cannot be done. The CLI exits with the usage code. */
+export class UsageError extends Error {}
+
 export type RunOutcome = "completed" | "failed" | "stopped_at_limit";
 
 export type RunEvent =

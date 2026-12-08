@@ -1,6 +1,7 @@
+import { parseArgs } from "node:util";
 import { ConfigError, loadConfig } from "./config.ts";
-import { run } from "./runner.ts";
-import type { RunEvent, RunOutcome } from "./types.ts";
+import { endThread, run } from "./runner.ts";
+import { UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
 const USAGE_ERROR = 2;
 
@@ -10,7 +11,34 @@ const EXIT_CODES = {
   stopped_at_limit: 3,
 } as const satisfies Record<RunOutcome, number>;
 
-const USAGE = `Usage: run "<prompt>"`;
+const USAGE = `Usage: run "<prompt>" [--thread <id>]
+       end <thread>`;
+
+type Command =
+  | { kind: "run"; prompt: string; threadId?: ThreadId }
+  | { kind: "end"; threadId: ThreadId };
+
+function parseCommand(argv: string[]): Command {
+  try {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      options: { thread: { type: "string" } },
+      allowPositionals: true,
+    });
+    const [name, argument, ...rest] = positionals;
+    if (argument && rest.length === 0) {
+      if (name === "run") {
+        return { kind: "run", prompt: argument, threadId: values.thread as ThreadId | undefined };
+      }
+      if (name === "end" && values.thread === undefined) {
+        return { kind: "end", threadId: argument as ThreadId };
+      }
+    }
+  } catch {
+    // Unknown options and missing option values are usage errors too.
+  }
+  throw new UsageError(USAGE);
+}
 
 function render(event: RunEvent): void {
   switch (event.type) {
@@ -35,14 +63,16 @@ function render(event: RunEvent): void {
 }
 
 async function main(argv: string[]): Promise<number> {
-  const [command, prompt, ...rest] = argv;
-  if (command !== "run" || !prompt || rest.length > 0) {
-    console.error(USAGE);
-    return USAGE_ERROR;
-  }
+  const command = parseCommand(argv);
   const config = await loadConfig();
+  if (command.kind === "end") {
+    await endThread(config, command.threadId);
+    console.log(`thread: ${command.threadId}`);
+    console.log("state: ended");
+    return 0;
+  }
   let exitCode: number = EXIT_CODES.failed;
-  for await (const event of run(config, prompt)) {
+  for await (const event of run(config, command.prompt, command.threadId)) {
     render(event);
     if (event.type === "run_ended") exitCode = EXIT_CODES[event.outcome];
   }
@@ -54,7 +84,12 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (error: unknown) => {
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
-    process.exitCode = error instanceof ConfigError ? USAGE_ERROR : EXIT_CODES.failed;
+    console.error(
+      error instanceof UsageError
+        ? error.message
+        : `error: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exitCode =
+      error instanceof ConfigError || error instanceof UsageError ? USAGE_ERROR : EXIT_CODES.failed;
   },
 );

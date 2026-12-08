@@ -2,7 +2,7 @@ import {
   BaseChatModel,
   type BaseChatModelParams,
 } from "@langchain/core/language_models/chat_models";
-import { AIMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { z } from "zod";
 
@@ -13,6 +13,8 @@ const stepSchema = z
       .array(z.object({ name: z.string(), args: z.record(z.string(), z.unknown()) }))
       .optional(),
     expectTools: z.array(z.string()).optional(),
+    expectInput: z.string().optional(),
+    rejectInput: z.string().optional(),
   })
   .refine((step) => step.text !== undefined || (step.toolCalls?.length ?? 0) > 0, {
     message: "a step needs text or tool calls",
@@ -73,6 +75,18 @@ export class ScriptedChatModel extends BaseChatModel {
           `Step ${index} expected the model tools [${expected}] but got [${actual}].`,
         );
       }
+    }
+    const input = messages
+      .filter((message) => HumanMessage.isInstance(message))
+      .map((message) => message.text)
+      .join("\n");
+    if (step.expectInput !== undefined && !input.includes(step.expectInput)) {
+      throw new Error(`Step ${index} expected the user input to contain "${step.expectInput}".`);
+    }
+    if (step.rejectInput !== undefined && input.includes(step.rejectInput)) {
+      throw new Error(
+        `Step ${index} expected the user input not to contain "${step.rejectInput}".`,
+      );
     }
     const message = new AIMessage({
       content: step.text ?? "",
