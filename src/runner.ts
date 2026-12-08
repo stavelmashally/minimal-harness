@@ -3,7 +3,9 @@ import { AIMessage, ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
 import { buildAgent, isModelCallLimitError } from "./agent.ts";
 import type { Config } from "./config.ts";
+import { CallRecords } from "./call-records.ts";
 import { CodeRuntime } from "./code-runtime.ts";
+import { createToolGateway } from "./mcp-tool-gateway.ts";
 import { createModel } from "./model.ts";
 import {
   acquireSandbox,
@@ -13,6 +15,8 @@ import {
 } from "./sandbox.ts";
 import { startRunTrace } from "./telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
+import type { ToolGateway } from "./tool-gateway.ts";
+import { toolsBinding } from "./tools-binding.ts";
 import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
 /**
@@ -85,6 +89,7 @@ export async function* run(
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   const checkpointer = new PostgresSaver(pool);
   let codeRuntime: CodeRuntime | undefined;
+  let gateway: ToolGateway | undefined;
   try {
     await setupSchema(pool, checkpointer);
     const threads = new ThreadStore(pool);
@@ -92,7 +97,15 @@ export async function* run(
     const threadId: ThreadId = thread ? thread.id : newThreadId();
     yield { type: "run_started", threadId };
     const runTrace = startRunTrace(threadId);
-    codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
+    gateway = createToolGateway({
+      servers: config.toolServers,
+      env: process.env,
+      records: new CallRecords(pool),
+    });
+    codeRuntime = new CodeRuntime({
+      limitSeconds: config.limits.evalTimeoutSeconds,
+      bindings: { tools: toolsBinding(gateway) },
+    });
 
     let backend: SandboxBackend | undefined;
     let outcome: RunOutcome = "completed";
@@ -114,6 +127,7 @@ export async function* run(
         checkpointer,
         codeRuntime,
         limits: config.limits,
+        toolServers: gateway.servers(),
       });
       const updates = await agent.stream(inputOfNewRun(input), {
         configurable: { thread_id: threadId },
@@ -140,6 +154,7 @@ export async function* run(
     yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
   } finally {
     codeRuntime?.dispose();
+    await gateway?.close();
     await pool.end();
   }
 }

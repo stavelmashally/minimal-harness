@@ -11,11 +11,23 @@ import type {
 } from "./code-runtime-protocol.ts";
 import { renderEvalResult, type EvalResult } from "./eval-output.ts";
 
+/** Where a host call comes from. A host function may keep it, for example in a record. */
+export interface HostContext {
+  readonly threadId: string;
+  /** The tool call ID of the `eval` call that made the host call. */
+  readonly toolCallId: string;
+}
+
 /**
- * One async host function. Its argument and result are JSON values. The signal
- * aborts when the eval call times out or the code runtime stops.
+ * One async host function. Its argument and result are JSON values. Eval code that passes
+ * more than one argument gives the function one array. The signal aborts when the eval call
+ * times out or the code runtime stops.
  */
-export type HostFunction = (args: unknown, signal: AbortSignal) => Promise<unknown>;
+export type HostFunction = (
+  args: unknown,
+  signal: AbortSignal,
+  context: HostContext,
+) => Promise<unknown>;
 
 /**
  * Host functions in a tree. Each top-level name becomes a frozen global in the
@@ -27,6 +39,8 @@ export interface BindingTree {
 }
 
 export const EVAL_TOOL_NAME = "eval";
+
+const NO_CONTEXT: HostContext = { threadId: "", toolCallId: "" };
 
 const WORKER_URL = new URL("./code-runtime-worker.ts", import.meta.url);
 
@@ -69,6 +83,7 @@ function resultOf(result: WireResult): EvalResult {
 
 interface Running {
   readonly controller: AbortController;
+  readonly context: HostContext;
   readonly resolve: (result: EvalResult) => void;
   readonly timer: NodeJS.Timeout;
 }
@@ -140,13 +155,13 @@ class EvalWorker {
     return this.started;
   }
 
-  run(code: string): Promise<EvalResult> {
+  run(code: string, context: HostContext): Promise<EvalResult> {
     return new Promise((resolve) => {
       if (!this.alive) return resolve({ kind: "runtime_lost", reason: "the worker thread ended" });
       const timer = setTimeout(() => {
         this.stop({ kind: "timed_out", limitSeconds: this.limitSeconds });
       }, this.limitSeconds * 1000);
-      this.running = { controller: new AbortController(), resolve, timer };
+      this.running = { controller: new AbortController(), context, resolve, timer };
       this.post({ type: "eval", code });
     });
   }
@@ -176,10 +191,15 @@ class EvalWorker {
   }
 
   private async callHost(id: number, path: readonly string[], argsJson: string): Promise<void> {
-    const signal = this.running?.controller.signal;
+    const running = this.running;
+    const signal = running?.controller.signal;
     try {
-      if (!signal) throw new Error("No eval call is running.");
-      const result = await findFunction(this.bindings, path)(JSON.parse(argsJson), signal);
+      if (!running || !signal) throw new Error("No eval call is running.");
+      const result = await findFunction(this.bindings, path)(
+        JSON.parse(argsJson),
+        signal,
+        running.context,
+      );
       const json = JSON.stringify(result ?? null) ?? "null";
       if (!signal.aborted) this.post({ type: "host_reply", id, ok: true, json });
     } catch (error) {
@@ -205,11 +225,13 @@ export class CodeRuntime {
   /** The `eval` tool for the agent. */
   readonly evalTool = tool(
     async ({ code }, config) => {
-      const { text, isError } = renderEvalResult(await this.run(code));
+      const toolCallId = config.toolCall?.id ?? "";
+      const threadId = String(config.configurable?.thread_id ?? "");
+      const { text, isError } = renderEvalResult(await this.run(code, { threadId, toolCallId }));
       return new ToolMessage({
         content: text,
         name: EVAL_TOOL_NAME,
-        tool_call_id: config.toolCall?.id ?? "",
+        tool_call_id: toolCallId,
         status: isError ? "error" : "success",
       });
     },
@@ -225,8 +247,8 @@ export class CodeRuntime {
   );
 
   /** Run code. Calls run one at a time, in call order. The promise never rejects. */
-  run(code: string): Promise<EvalResult> {
-    const result = this.queue.then(() => this.runNow(code));
+  run(code: string, context: HostContext = NO_CONTEXT): Promise<EvalResult> {
+    const result = this.queue.then(() => this.runNow(code, context));
     this.queue = result;
     return result;
   }
@@ -237,14 +259,14 @@ export class CodeRuntime {
     this.worker?.stop({ kind: "runtime_lost", reason: "the harness shut it down" });
   }
 
-  private async runNow(code: string): Promise<EvalResult> {
+  private async runNow(code: string, context: HostContext): Promise<EvalResult> {
     if (this.disposed) return { kind: "runtime_lost", reason: "the harness shut it down" };
     try {
       if (!this.worker?.alive) {
         this.worker = new EvalWorker(this.bindings, this.limitSeconds);
         await this.worker.ready();
       }
-      return await this.worker.run(code);
+      return await this.worker.run(code, context);
     } catch (error) {
       this.worker?.stop({ kind: "runtime_lost", reason: reasonOf(error) });
       return { kind: "runtime_lost", reason: reasonOf(error) };

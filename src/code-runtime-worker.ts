@@ -2,12 +2,13 @@ import { parentPort, workerData } from "node:worker_threads";
 import { ReplSession } from "@langchain/quickjs";
 import { tool } from "langchain";
 import { z } from "zod";
-import type {
-  FromWorker,
-  Shape,
-  ToWorker,
-  WireResult,
-  WorkerInit,
+import {
+  MAX_HOST_CALLS_PER_EVAL,
+  type FromWorker,
+  type Shape,
+  type ToWorker,
+  type WireResult,
+  type WorkerInit,
 } from "./code-runtime-protocol.ts";
 
 /**
@@ -70,7 +71,9 @@ function preludeFor(shape: Shape): string {
   delete globalThis.__sessionId__;
   const build = (node, path) => {
     if (node === true) {
-      return Object.freeze(async (args) => JSON.parse(await host({ path, args: args ?? null })));
+      return Object.freeze(async (...args) =>
+        JSON.parse(await host({ path, args: args.length > 1 ? args : (args[0] ?? null) })),
+      );
     }
     const object = {};
     for (const name of Object.keys(node)) {
@@ -96,6 +99,7 @@ undefined`;
 const session = new ReplSession("code-runtime", {
   tools: [hostCall],
   captureConsole: false,
+  maxPtcCalls: MAX_HOST_CALLS_PER_EVAL,
   memoryLimitBytes: init.memoryLimitBytes,
   maxStackSizeBytes: init.maxStackSizeBytes,
 });

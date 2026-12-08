@@ -7,6 +7,8 @@ import type { Config } from "./config.ts";
 import type { HarnessModel } from "./model.ts";
 import { yieldPrompt } from "./process-manager.ts";
 import { WORKSPACE, type SandboxBackend } from "./sandbox.ts";
+import type { ToolServerSummary } from "./tool-gateway.ts";
+import { toolServersPrompt } from "./tools-binding.ts";
 
 const HIDDEN_TOOLS = [
   "ls",
@@ -32,6 +34,7 @@ export function buildAgent(options: {
   checkpointer: BaseCheckpointSaver;
   codeRuntime: CodeRuntime;
   limits: Config["limits"];
+  toolServers: readonly ToolServerSummary[];
 }) {
   registerHarnessProfile(options.model.profileKey, {
     excludedTools: HIDDEN_TOOLS,
@@ -57,7 +60,13 @@ export function buildAgent(options: {
       }),
       modelCallLimitMiddleware({ runLimit: options.limits.maxModelCalls, exitBehavior: "error" }),
     ],
-    systemPrompt: `${SYSTEM_PROMPT} ${yieldPrompt(options.yieldSeconds)}`,
+    systemPrompt: [
+      SYSTEM_PROMPT,
+      yieldPrompt(options.yieldSeconds),
+      toolServersPrompt(options.toolServers),
+    ]
+      .filter((part) => part !== "")
+      .join(" "),
     tools: [options.codeRuntime.evalTool],
   });
 }
