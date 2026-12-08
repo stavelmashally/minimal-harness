@@ -94,5 +94,24 @@ export function render(result: CommandResult, yieldSeconds: number): ExecuteResp
   return { output: lines.join("\n"), exitCode: null, truncated: false };
 }
 
+/**
+ * What the text that the model reads says about an `execute` call, for telemetry. A command
+ * that ended has the exit-code line that Deep Agents adds. A background command has the
+ * notice of `render` and no exit code. This is the one place that reads the text back, so a
+ * change in either format fails the telemetry test and not a dashboard.
+ */
+export function executeStateOf(text: string): { exitCode?: number; background: boolean } {
+  const exit =
+    /\n\[Command (?:succeeded|failed) with exit code (-?\d+)\](?:\n\[Output was truncated due to size limits\])?$/.exec(
+      text,
+    );
+  if (exit) return { exitCode: Number(exit[1]), background: false };
+  const background =
+    /^The command is still running after \d+ seconds\. It continues in the background\.\nCommand ID: \w+\n/.test(
+      text,
+    );
+  return { background };
+}
+
 export const yieldPrompt = (yieldSeconds: number): string =>
   `A command that ends within ${yieldSeconds} seconds returns its output and exit code. A command that runs longer keeps running in the background, and execute returns a command ID, the output so far and a log file. The log file holds all output of the command, so read it with cat, tail or grep. Follow a background command with the command helper through execute: \`${HELPER_NAME} wait <id>\` waits up to ${waitSeconds(yieldSeconds)} seconds and says if the command is still running, \`${HELPER_NAME} output <id>\` shows the output so far and the exit code, and \`${HELPER_NAME} kill <id>\` stops the command. Long output is cut in the middle. The log file has the whole output.`;

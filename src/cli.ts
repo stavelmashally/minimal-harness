@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { checksFor, runStartChecks } from "./checks.ts";
 import { ConfigError, loadConfig } from "./config.ts";
 import { endThread, run } from "./runner.ts";
+import { shutdownTelemetry, startTelemetry } from "./telemetry.ts";
 import { UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
 /** Bad arguments, bad configuration, or a service that a run needs and cannot reach. None of these is a failed run. */
@@ -83,11 +84,18 @@ async function main(argv: string[]): Promise<number> {
     console.log("state: ended");
     return 0;
   }
+  startTelemetry();
   let exitCode: number = EXIT_CODES.failed;
-  for await (const event of run(config, command.prompt, command.threadId)) {
-    render(event);
-    if (event.type === "run_ended") exitCode = EXIT_CODES[event.outcome];
+  let flushed = true;
+  try {
+    for await (const event of run(config, command.prompt, command.threadId)) {
+      render(event);
+      if (event.type === "run_ended") exitCode = EXIT_CODES[event.outcome];
+    }
+  } finally {
+    flushed = await shutdownTelemetry();
   }
+  if (!flushed) process.exit(exitCode);
   return exitCode;
 }
 
