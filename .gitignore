@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Test output and coverage
+coverage/
+.nyc_output/
+test-results/
+
+# Local environment files. Only .env.example is committed.
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# Editor files
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Agent work files
+.audit/
+.scratch/
+todo.md
