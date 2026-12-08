@@ -192,7 +192,6 @@ describe("a binding tree", () => {
 });
 
 describe("host calls", () => {
-  const seen: unknown[] = [];
   const tree: BindingTree = {
     probe: {
       context: async (_args, _signal, context) => context,
@@ -253,6 +252,5 @@ describe("host calls", () => {
     } finally {
       runtime.dispose();
     }
-    void seen;
   });
 });
