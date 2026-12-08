@@ -242,7 +242,7 @@ export class McpToolGateway implements ToolGateway {
       );
       return this.resultOf(state, tool, result);
     } catch (error) {
-      throw this.failure(state, error, signal);
+      throw this.failure(state, error, signal, state.config.timeoutSeconds);
     }
   }
 
@@ -263,7 +263,7 @@ export class McpToolGateway implements ToolGateway {
     if (result.isError) {
       throw new GatewayError(
         "tool_error",
-        `The tool ${tool} on the tool server "${state.config.name}" returned an error. ${this.scrub(text)}`.trim(),
+        `The tool "${tool}" on the tool server "${state.config.name}" returned an error. ${this.scrub(text)}`.trim(),
       );
     }
     return this.scrubValue(
@@ -272,7 +272,12 @@ export class McpToolGateway implements ToolGateway {
   }
 
   /** A failed request becomes a typed error with no credential in its text. */
-  private failure(state: ServerState, error: unknown, signal: AbortSignal): GatewayError {
+  private failure(
+    state: ServerState,
+    error: unknown,
+    signal: AbortSignal,
+    limitSeconds: number,
+  ): GatewayError {
     if (error instanceof GatewayError) return error;
     if (signal.aborted) return new GatewayError("aborted", "The call was stopped.");
     const name = state.config.name;
@@ -282,16 +287,29 @@ export class McpToolGateway implements ToolGateway {
         `The tool server "${name}" refused the call. ${this.scrub(causeText(error))}`,
       );
     }
-    state.connection = undefined;
-    if (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) {
+    const timedOut =
+      (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) ||
+      (error instanceof DOMException && error.name === "TimeoutError");
+    if (timedOut) {
       return new GatewayError(
         "unavailable",
-        `The tool server "${name}" did not answer within ${state.config.timeoutSeconds} seconds.`,
+        `The tool server "${name}" did not answer within ${limitSeconds} seconds.`,
       );
     }
+    this.reset(state);
     return new GatewayError(
       "unavailable",
       `The tool server "${name}" is not available. ${this.scrub(causeText(error))}`,
+    );
+  }
+
+  /** Drop a connection that failed. The next call opens a new one. */
+  private reset(state: ServerState): void {
+    const stale = state.connection;
+    state.connection = undefined;
+    void stale?.then(
+      ({ client }) => client.close().catch(() => undefined),
+      () => undefined,
     );
   }
 
@@ -304,7 +322,12 @@ export class McpToolGateway implements ToolGateway {
       },
       (error: unknown) => {
         state.connection = undefined;
-        const failure = this.failure(state, error, new AbortController().signal);
+        const failure = this.failure(
+          state,
+          error,
+          new AbortController().signal,
+          CONNECT_TIMEOUT_MS / 1000,
+        );
         state.down = { until: Date.now() + DOWN_COOLDOWN_MS, error: failure };
         throw failure;
       },
@@ -322,19 +345,14 @@ export class McpToolGateway implements ToolGateway {
       );
     }
     const client = new Client({ name: "minimal-harness", version: "0.0.0" });
-    const connection = this.connectClient(client, url, token, name);
+    const connection = this.connectClient(client, url, token);
     return connection.catch(async (error: unknown) => {
       await client.close().catch(() => undefined);
       throw error;
     });
   }
 
-  private async connectClient(
-    client: Client,
-    url: string,
-    token: string,
-    server: string,
-  ): Promise<Connection> {
+  private async connectClient(client: Client, url: string, token: string): Promise<Connection> {
     const signal = AbortSignal.timeout(CONNECT_TIMEOUT_MS);
     const options = { signal, timeout: CONNECT_TIMEOUT_MS };
     const transport = new StreamableHTTPClientTransport(new URL(url), {
@@ -355,9 +373,6 @@ export class McpToolGateway implements ToolGateway {
       }
       cursor = page.nextCursor;
     } while (cursor !== undefined);
-    client.onclose = () => {
-      this.byName.get(server)!.connection = undefined;
-    };
     return { client, tools };
   }
 

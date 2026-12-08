@@ -34,6 +34,10 @@ export interface TestToolServerOptions {
   readonly name?: string;
   /** Listen on this port. The default is a free one. */
   readonly port?: number;
+  /** Listen on this address. The default is 127.0.0.1. */
+  readonly host?: string;
+  /** Runs when a tool call arrives, before the tool answers. */
+  readonly onToolCall?: (call: { tool: string; args: unknown }) => Promise<void>;
 }
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] });
@@ -85,7 +89,8 @@ function buildServer(options: TestToolServerOptions, authorization: () => string
       inputSchema: z.object({ ms: z.number() }),
     },
     async ({ ms }) => {
-      await new Promise((resolve) => setTimeout(resolve, ms));
+      // The timer does not keep the test process alive when a test ends with a call pending.
+      await new Promise((resolve) => setTimeout(resolve, ms).unref());
       return text("done");
     },
   );
@@ -128,6 +133,13 @@ export async function startTestToolServer(options: TestToolServerOptions): Promi
       return;
     }
     record(200);
+    const message = body as { method?: string; params?: { name?: string; arguments?: unknown } };
+    if (message?.method === "tools/call") {
+      await options.onToolCall?.({
+        tool: String(message.params?.name),
+        args: message.params?.arguments,
+      });
+    }
     const server = buildServer(options, () => request.headers.authorization);
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     response.on("close", () => {
@@ -138,7 +150,9 @@ export async function startTestToolServer(options: TestToolServerOptions): Promi
     await transport.handleRequest(request, response, body);
   });
 
-  await new Promise<void>((resolve) => http.listen(options.port ?? 0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) =>
+    http.listen(options.port ?? 0, options.host ?? "127.0.0.1", resolve),
+  );
   const { port } = http.address() as AddressInfo;
 
   return {

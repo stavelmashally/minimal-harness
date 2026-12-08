@@ -31,6 +31,8 @@ export interface CliOptions {
   /** The sandbox lifetime in the configuration. The default is one hour. */
   lifetimeSeconds?: number;
   evalTimeoutSeconds?: number;
+  /** The `toolServers` of the configuration. Each `tokenEnv` must be set in `env`. */
+  toolServers?: readonly Record<string, unknown>[];
   /** Kill the process after this many milliseconds, so that a hang fails the test at once. */
   timeoutMs?: number;
   env?: Record<string, string>;
@@ -61,6 +63,7 @@ export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
   sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
   limits: { maxModelCalls: ${options.maxModelCalls ?? 200}, modelAttempts: ${options.modelAttempts ?? 3}, retryBackoffMs: ${RETRY_BACKOFF_MS}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
+  toolServers: ${JSON.stringify(options.toolServers ?? [])},
 });
 `,
   );

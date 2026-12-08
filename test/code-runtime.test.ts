@@ -190,3 +190,69 @@ describe("a binding tree", () => {
     );
   });
 });
+
+describe("host calls", () => {
+  const seen: unknown[] = [];
+  const tree: BindingTree = {
+    probe: {
+      context: async (_args, _signal, context) => context,
+      args: async (args) => args,
+      count: async () => 1,
+    },
+  };
+
+  test("a host function gets the context of the eval call", async () => {
+    const runtime = new CodeRuntime({ limitSeconds: 60, bindings: tree });
+    try {
+      const result = await runtime.run("await probe.context()", {
+        threadId: "thread-1",
+        toolCallId: "call-7",
+      });
+      assert.deepEqual(result, {
+        kind: "returned",
+        value: { threadId: "thread-1", toolCallId: "call-7" },
+      });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  test("several arguments reach the host function as one array", async () => {
+    const runtime = new CodeRuntime({ limitSeconds: 60, bindings: tree });
+    try {
+      const result = await runtime.run(
+        "[await probe.args(), await probe.args(1), await probe.args(1, 2), await probe.args([1, 2])]",
+      );
+      assert.deepEqual(result, { kind: "returned", value: [null, 1, [1, 2], [1, 2]] });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  test("an eval call can make 1000 host calls, and the next call fails with the limit", async () => {
+    const runtime = new CodeRuntime({ limitSeconds: 60, bindings: tree });
+    try {
+      const counted = async (calls: number) =>
+        runtime.run(`
+          let done = 0;
+          for (let i = 0; i < ${calls}; i++) { await probe.count(); done++; }
+          done`);
+      assert.deepEqual(await counted(1000), { kind: "returned", value: 1000 });
+      const over = await runtime.run(
+        "let done = 0; try { for (let i = 0; i < 1001; i++) { await probe.count(); done++; } } catch (e) { done = [done, String(e.message)]; } done",
+      );
+      assert.equal(over.kind, "returned");
+      const [done, message] = (over as { value: [number, string] }).value;
+      assert.equal(done, 1000);
+      assert.match(message, /1000/);
+      assert.deepEqual(
+        await counted(5),
+        { kind: "returned", value: 5 },
+        "a new eval call has a new budget",
+      );
+    } finally {
+      runtime.dispose();
+    }
+    void seen;
+  });
+});

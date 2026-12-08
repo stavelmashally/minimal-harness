@@ -29,28 +29,27 @@ const errorText = (error: unknown): string => {
     : String(error);
 };
 
-const waiting = new Map<
-  number,
-  { resolve: (json: string) => void; reject: (error: Error) => void }
->();
+/** A host call ends with a reply text: `{ ok: true, value }` or `{ ok: false, message }`. The tool wrapper of QuickJS would put its own prefix on a thrown error, so a failure travels as a value. */
+const waiting = new Map<number, { resolve: (reply: string) => void }>();
+const failureReply = (message: string): string => JSON.stringify({ ok: false, message });
 let lastCallId = 0;
 
 /** The one function that the VM can use to reach the host. The prelude hides it from the eval code. */
 const hostCall = tool(
   ({ path, args }) =>
-    new Promise<string>((resolve, reject) => {
+    new Promise<string>((resolve) => {
       let argsJson: string;
       try {
         argsJson = JSON.stringify(args ?? null) ?? "null";
       } catch (error) {
-        return reject(
-          new Error(
+        return resolve(
+          failureReply(
             `The argument of ${path.join(".")} cannot be sent to the host. ${errorText(error)}`,
           ),
         );
       }
       const id = ++lastCallId;
-      waiting.set(id, { resolve, reject });
+      waiting.set(id, { resolve });
       send({ type: "host_call", id, path, argsJson });
     }),
   {
@@ -71,9 +70,11 @@ function preludeFor(shape: Shape): string {
   delete globalThis.__sessionId__;
   const build = (node, path) => {
     if (node === true) {
-      return Object.freeze(async (...args) =>
-        JSON.parse(await host({ path, args: args.length > 1 ? args : (args[0] ?? null) })),
-      );
+      return Object.freeze(async (...args) => {
+        const reply = JSON.parse(await host({ path, args: args.length > 1 ? args : (args[0] ?? null) }));
+        if (!reply.ok) throw new Error(reply.message);
+        return reply.value;
+      });
     }
     const object = {};
     for (const name of Object.keys(node)) {
@@ -142,8 +143,7 @@ port.on("message", (message: ToWorker) => {
   }
   const call = waiting.get(message.id);
   waiting.delete(message.id);
-  if (message.ok) call?.resolve(message.json);
-  else call?.reject(new Error(message.message));
+  call?.resolve(message.ok ? `{"ok":true,"value":${message.json}}` : failureReply(message.message));
 });
 
 try {

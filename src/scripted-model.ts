@@ -3,7 +3,13 @@ import {
   type BaseChatModelParams,
   type LangSmithParams,
 } from "@langchain/core/language_models/chat_models";
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+  ToolMessage,
+  type BaseMessage,
+} from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { stampRetryable } from "@langchain/core/errors";
 import { z } from "zod";
@@ -17,6 +23,9 @@ const stepSchema = z
     expectTools: z.array(z.string()).optional(),
     expectInput: z.string().optional(),
     rejectInput: z.string().optional(),
+    /** Texts that the system prompt must contain, and texts that it must not contain. */
+    expectSystem: z.array(z.string()).optional(),
+    rejectSystem: z.array(z.string()).optional(),
     /** The step fails this many times, then answers. */
     failTimes: z.number().int().positive().optional(),
     /** The failure is not transient, so a retry cannot help. */
@@ -110,6 +119,20 @@ export class ScriptedChatModel extends BaseChatModel {
       throw new Error(
         `Step ${index} expected the user input not to contain "${step.rejectInput}".`,
       );
+    }
+    const system = messages
+      .filter((message) => SystemMessage.isInstance(message))
+      .map((message) => message.text)
+      .join("\n");
+    for (const text of step.expectSystem ?? []) {
+      if (!system.includes(text)) {
+        throw new Error(`Step ${index} expected the system prompt to contain "${text}".`);
+      }
+    }
+    for (const text of step.rejectSystem ?? []) {
+      if (system.includes(text)) {
+        throw new Error(`Step ${index} expected the system prompt not to contain "${text}".`);
+      }
     }
     const usage = step.usage ?? DEFAULT_USAGE;
     const message = new AIMessage({

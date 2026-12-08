@@ -45,5 +45,5 @@ export function toolServersPrompt(servers: readonly ToolServerSummary[]): string
   const list = servers.map((server) => `- ${server.name}: ${server.description}`).join("\n");
   return `Inside eval, \`tools\` calls external tool servers. The tool servers:
 ${list}
-Call a tool as \`await tools.<server>.<tool>(args)\`. It returns the result or throws an error that you can catch. Before you use a tool, call \`await tools.describe("<server>")\` for the typed signatures of all its tools, or \`await tools.describe("<server>", "<tool>")\` for one. A tool server can be down. Then the call throws, and you can go on with other work. The harness keeps the credentials. You never see them.`;
+Call a tool as \`await tools.<server>.<tool>(args)\`. It returns the result or throws an error that you can catch. Before you use a tool, call \`await tools.describe("<server>")\` for the typed signatures of all its tools, or \`await tools.describe("<server>", "<tool>")\` for one. A tool that describe does not list does not exist. Calling it throws \`TypeError: not a function\`. A tool server can be down. Then the call throws, and you can go on with other work. The harness keeps the credentials. You never see them.`;
 }
