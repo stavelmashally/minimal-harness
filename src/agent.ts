@@ -6,7 +6,7 @@ import { modelCallLimitMiddleware, modelRetryMiddleware, toolErrorMiddleware } f
 import type { Config } from "./config.ts";
 import type { HarnessModel } from "./model.ts";
 import { yieldPrompt } from "./process-manager.ts";
-import { WORKSPACE, type SandboxBackend } from "./sandbox.ts";
+import { WORKSPACE, WORKSPACE_FILE_LIMIT_BYTES, type SandboxBackend } from "./sandbox.ts";
 
 const HIDDEN_TOOLS = [
   "ls",
@@ -23,7 +23,9 @@ const SYSTEM_PROMPT = `You work on a computer through two tools.
 
 execute runs a shell command in your sandbox. Each command starts in ${WORKSPACE}. Keep your files there.
 
-eval runs JavaScript in a code runtime inside the harness. Use it to compute, filter and reshape data. Only the value that the code returns comes back to you, so return a small result. Variables last for the whole run, unless the code runtime stops. A call that runs longer than the time limit is stopped, and then the variables are lost. A result longer than ${MAX_OUTPUT_CHARS} characters is cut. eval is not the sandbox. It has no network, no files, no shell and no environment variables.`;
+eval runs JavaScript in a code runtime inside the harness. Use it to compute, filter and reshape data. Only the value that the code returns comes back to you, so return a small result. Variables last for the whole run, unless the code runtime stops. A call that runs longer than the time limit is stopped, and then the variables are lost. A result longer than ${MAX_OUTPUT_CHARS} characters is cut. eval is not the sandbox. It has no network, no shell and no environment variables.
+
+The sandbox binding moves text between eval and the workspace. \`await sandbox.readFile({ path })\` returns the text of a file, and \`await sandbox.writeFile({ path, content })\` writes a file and makes its missing folders. Use it to keep a large result out of your context: write the data to a file, then read the file with a command or in a later eval call. A relative path starts in ${WORKSPACE}. Only ${WORKSPACE} is reachable, a file can hold at most ${WORKSPACE_FILE_LIMIT_BYTES} bytes, and the binding cannot run commands. Commands stay in execute.`;
 
 export function buildAgent(options: {
   model: HarnessModel;

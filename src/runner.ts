@@ -11,6 +11,7 @@ import {
   WORKSPACE_RESET_NOTICE,
   type SandboxBackend,
 } from "./sandbox.ts";
+import { sandboxBinding } from "./sandbox-binding.ts";
 import { startRunTrace } from "./telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
 import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
@@ -92,7 +93,6 @@ export async function* run(
     const threadId: ThreadId = thread ? thread.id : newThreadId();
     yield { type: "run_started", threadId };
     const runTrace = startRunTrace(threadId);
-    codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
 
     let backend: SandboxBackend | undefined;
     let outcome: RunOutcome = "completed";
@@ -104,6 +104,10 @@ export async function* run(
       if (acquired.kind === "created") await threads.bind(threadId, backend.id);
       if (acquired.kind === "replaced") await threads.rebind(threadId, backend.id);
       await backend.renew();
+      codeRuntime = new CodeRuntime({
+        limitSeconds: config.limits.evalTimeoutSeconds,
+        bindings: { ...sandboxBinding(backend) },
+      });
 
       const input =
         acquired.kind === "replaced" ? `${WORKSPACE_RESET_NOTICE}\n\n${prompt}` : prompt;
