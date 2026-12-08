@@ -1,6 +1,7 @@
 import { ConnectionConfig, Sandbox, SandboxException } from "@alibaba-group/opensandbox";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   BaseSandbox,
   type ExecuteResponse,
@@ -9,7 +10,7 @@ import {
 } from "deepagents";
 import { installCommandHelper } from "./command-helper.ts";
 import type { Config } from "./config.ts";
-import { ProcessManager, render } from "./process-manager.ts";
+import { logPathOf, ProcessManager, render } from "./process-manager.ts";
 
 export const WORKSPACE = "/workspace";
 
@@ -22,10 +23,7 @@ type SandboxConfig = Config["sandbox"];
  */
 export const WORKSPACE_FILE_LIMIT_BYTES = 4 * 1024 * 1024;
 
-/**
- * What the sandbox says about a path, as the sandbox resolves it. `realPath` has no symbolic
- * link in it. This is the one decision that keeps the sandbox binding inside the workspace.
- */
+/** What the sandbox says about a path, as the sandbox resolves it. */
 export type WorkspaceResolution =
   | { kind: "inside"; realPath: string }
   | { kind: "outside"; reason: string };
@@ -53,7 +51,11 @@ export class WorkspaceFileError extends Error {
 
 const FILE_SCRIPT = readFileSync(new URL("./workspace-file.sh", import.meta.url), "utf8");
 const STAGE_PREFIX = "/tmp/minimal-harness-";
+/** The host stops a file command after this time. The sandbox kills it a little later. */
 const FILE_COMMAND_SECONDS = 60;
+/** The verdict is a status and a real path, and a real path has at most 4096 bytes. */
+const VERDICT_BYTES = 16 * 1024;
+const POLL_MS = { first: 10, most: 200 };
 
 type FileStatus = "ok" | "not_found" | "directory" | "not_directory" | "not_regular" | "too_large";
 
@@ -61,20 +63,45 @@ type FileVerdict =
   | Extract<WorkspaceResolution, { kind: "outside" }>
   | (Extract<WorkspaceResolution, { kind: "inside" }> & { status: FileStatus });
 
-/** Read the one line that workspace-file.sh prints. */
-function parseVerdict(output: string, path: string): FileVerdict {
-  const text = output;
+const failed = (path: string, why: string): WorkspaceFileError =>
+  new WorkspaceFileError("failed", `${JSON.stringify(path)} failed: ${why}.`);
+
+/**
+ * Split the output of workspace-file.sh into its verdict, which ends with a NUL byte, and the
+ * bytes after it (the content of a read).
+ */
+function parseAnswer(
+  output: Uint8Array,
+  exitCode: number | null,
+  path: string,
+): { verdict: FileVerdict; content: Uint8Array } {
+  const end = output.indexOf(0);
+  if (end < 0) {
+    const hint =
+      exitCode === 126 || exitCode === 127
+        ? ". The sandbox binding needs bash and GNU coreutils in the sandbox image"
+        : "";
+    throw failed(path, `the sandbox gave no answer (exit code ${exitCode})${hint}`);
+  }
+  const text = new TextDecoder().decode(output.subarray(0, end));
+  const content = output.subarray(end + 1);
   const outside = /^outside ([\s\S]*)$/.exec(text);
-  if (outside) return { kind: "outside", reason: outside[1]! };
+  if (outside) return { verdict: { kind: "outside", reason: outside[1]! }, content };
   const inside =
     /^inside (ok|not_found|directory|not_directory|not_regular|too_large) ([\s\S]*)$/.exec(text);
   if (inside) {
-    return { kind: "inside", realPath: inside[2]!, status: inside[1] as FileStatus };
+    const status = inside[1] as FileStatus;
+    return { verdict: { kind: "inside", realPath: inside[2]!, status }, content };
   }
   const fault = /^error ([\s\S]*)$/.exec(text);
-  const why = fault ? fault[1]! : `the sandbox gave no answer (${text.slice(0, 100)})`;
-  throw new WorkspaceFileError("failed", `${JSON.stringify(path)} failed: ${why}.`);
+  throw failed(path, fault ? fault[1]! : "the sandbox gave an answer that is not a verdict");
 }
+
+const tooLarge = (realPath: string): WorkspaceFileError =>
+  new WorkspaceFileError(
+    "too_large",
+    `${realPath} is larger than the limit of ${WORKSPACE_FILE_LIMIT_BYTES} bytes for one read.`,
+  );
 
 /** The error of a verdict that is not a success. */
 function refusal(verdict: FileVerdict, path: string): WorkspaceFileError {
@@ -98,11 +125,18 @@ function refusal(verdict: FileVerdict, path: string): WorkspaceFileError {
     case "not_regular":
       return new WorkspaceFileError("not_a_file", `${realPath} is not a regular file.`);
     default:
-      return new WorkspaceFileError(
-        "too_large",
-        `${realPath} is larger than the limit of ${WORKSPACE_FILE_LIMIT_BYTES} bytes for one read.`,
-      );
+      return tooLarge(realPath);
   }
+}
+
+/** Wait for a promise, or reject when the signal aborts. The promise keeps running. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 class OpenSandboxBackend extends BaseSandbox {
@@ -134,67 +168,118 @@ class OpenSandboxBackend extends BaseSandbox {
   }
 
   /**
-   * Read a file of the workspace as UTF-8 text. The path is checked and the file is copied in
-   * one command in the sandbox. A command in the sandbox can still swap a link between the
-   * checks of that command and the end of the copy, and it cannot make the copy leave the
-   * workspace: the check after the open reads the path of the open file.
+   * Read a file of the workspace as UTF-8 text. One command in the sandbox checks the path and
+   * prints the file after its verdict. The host reads that output from the log file of the
+   * command and stops at the limit, so the sandbox cannot make the host hold more.
    */
   async readWorkspaceFile(path: string, signal?: AbortSignal): Promise<string> {
-    const stage = `${STAGE_PREFIX}${randomUUID()}`;
+    const { verdict, content } = await this.runFileScript("read", path, undefined, signal);
+    if (verdict.kind !== "inside" || verdict.status !== "ok") throw refusal(verdict, path);
+    if (content.length > WORKSPACE_FILE_LIMIT_BYTES) throw tooLarge(verdict.realPath);
     try {
-      const verdict = await this.runFileScript("read", path, stage, signal);
-      if (verdict.kind !== "inside" || verdict.status !== "ok") throw refusal(verdict, path);
-      const bytes = await this.sandbox.files.readBytes(stage);
-      try {
-        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      } catch {
-        throw new WorkspaceFileError("not_text", `${verdict.realPath} is not valid UTF-8 text.`);
-      }
-    } finally {
-      await this.sandbox.files.deleteFiles([stage]).catch(() => undefined);
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(content);
+    } catch {
+      throw new WorkspaceFileError("not_text", `${verdict.realPath} is not valid UTF-8 text.`);
     }
   }
 
   /**
-   * Write a file of the workspace and make its missing parent directories. Returns the real path. The content goes to
-   * a staging file first, then one command in the sandbox checks the path and replaces the file.
-   * The command never follows a link at the end of the path, and it checks each directory after
-   * it enters it.
+   * Write a file of the workspace and make its missing parent directories. Returns the real
+   * path. The content goes up as a new file, and one command in the sandbox opens and removes
+   * it, checks the path and renames a copy over the name.
    */
   async writeWorkspaceFile(path: string, content: string, signal?: AbortSignal): Promise<string> {
     const stage = `${STAGE_PREFIX}${randomUUID()}`;
     try {
       await this.sandbox.files.writeFiles([{ path: stage, data: Buffer.from(content, "utf8") }]);
-      const verdict = await this.runFileScript("write", path, stage, signal);
+      const { verdict } = await this.runFileScript("write", path, stage, signal);
       if (verdict.kind !== "inside" || verdict.status !== "ok") throw refusal(verdict, path);
       return verdict.realPath;
     } finally {
+      // The script removes the file first. This covers a call that stopped before the script ran.
       await this.sandbox.files.deleteFiles([stage]).catch(() => undefined);
     }
   }
 
+  /**
+   * Run workspace-file.sh as a background command and read its output from the log file, at
+   * most `cap` bytes. The output never goes through the event stream of the command, because
+   * that stream holds a whole event (up to 16 MiB from execd) in memory before the host can
+   * count it. The call ends at its signal or after FILE_COMMAND_SECONDS, and then the command
+   * gets TERM.
+   */
   private async runFileScript(
     mode: "read" | "write",
     path: string,
-    stage: string,
+    stage: string | undefined,
     signal?: AbortSignal,
-  ): Promise<FileVerdict> {
-    const run = await this.sandbox.commands.run(
+  ): Promise<{ verdict: FileVerdict; content: Uint8Array }> {
+    const deadline = AbortSignal.timeout(FILE_COMMAND_SECONDS * 1000);
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const started = await this.sandbox.commands.run(
       'exec bash -c "$MH_SCRIPT"',
       {
-        timeoutSeconds: FILE_COMMAND_SECONDS,
+        background: true,
+        timeoutSeconds: FILE_COMMAND_SECONDS + 15,
         envs: {
           MH_SCRIPT: FILE_SCRIPT,
           MH_MODE: mode,
           MH_PATH: path,
-          MH_STAGE: stage,
+          MH_STAGE: stage ?? "",
           MH_LIMIT: String(WORKSPACE_FILE_LIMIT_BYTES),
         },
       },
       undefined,
-      signal,
+      stop,
     );
-    return parseVerdict(run.logs.stdout.map((message) => message.text).join(""), path);
+    const commandId = started.id;
+    if (!commandId) throw failed(path, "OpenSandbox did not return a command ID");
+    const log = logPathOf(commandId);
+    try {
+      const exitCode = await this.waitForCommand(commandId, stop);
+      const cap = mode === "read" ? VERDICT_BYTES + WORKSPACE_FILE_LIMIT_BYTES + 1 : VERDICT_BYTES;
+      return parseAnswer(await this.readAtMost(log, cap, path, stop), exitCode, path);
+    } catch (error) {
+      if (!stop.aborted) throw error;
+      await this.sandbox.commands.interrupt(commandId).catch(() => undefined);
+      if (deadline.aborted)
+        throw failed(path, `it took longer than ${FILE_COMMAND_SECONDS} seconds`);
+      throw error;
+    } finally {
+      await this.sandbox.files.deleteFiles([log]).catch(() => undefined);
+    }
+  }
+
+  private async waitForCommand(commandId: string, stop: AbortSignal): Promise<number | null> {
+    for (let wait = POLL_MS.first; ; wait = Math.min(wait * 2, POLL_MS.most)) {
+      const status = await untilAborted(this.sandbox.commands.getCommandStatus(commandId), stop);
+      if (status.running === false) return status.exitCode ?? null;
+      await sleep(wait, undefined, { signal: stop });
+    }
+  }
+
+  /** Read a file of the sandbox and fail when it has more than `cap` bytes. */
+  private async readAtMost(
+    file: string,
+    cap: number,
+    path: string,
+    stop: AbortSignal,
+  ): Promise<Uint8Array> {
+    const chunks = this.sandbox.files.readBytesStream(file, { range: `bytes=0-${cap}` });
+    const iterator = chunks[Symbol.asyncIterator]();
+    const received: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const next = await untilAborted(iterator.next(), stop);
+        if (next.done) return Buffer.concat(received);
+        total += next.value.length;
+        if (total > cap) throw failed(path, `the sandbox sent more than ${cap} bytes`);
+        received.push(next.value);
+      }
+    } finally {
+      void iterator.return?.().catch(() => undefined);
+    }
   }
 
   async execute(command: string): Promise<ExecuteResponse> {
