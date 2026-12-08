@@ -87,6 +87,10 @@ export async function* run(
   continuing?: ThreadId,
 ): AsyncGenerator<RunEvent> {
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  // An idle connection that Postgres closes emits `error` on the pool. Without a listener it
+  // crashes the process. The pool drops that connection, and a query that needs Postgres
+  // and cannot reach it fails the run.
+  pool.on("error", () => undefined);
   const checkpointer = new PostgresSaver(pool);
   let codeRuntime: CodeRuntime | undefined;
   let gateway: ToolGateway | undefined;
