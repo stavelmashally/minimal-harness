@@ -77,7 +77,7 @@ A run that ended with `failed` or `stopped_at_limit` is `idle`, not `interrupted
 
 The harness does not store the run state. A harness process that works on a thread holds a lock in Postgres, and Postgres drops the lock when the process dies. A thread with no lock holder and with work left in its checkpoint is `interrupted`.
 
-The harness saves the checkpoint of each step before the next step starts. If the process stops before the first checkpoint of a new thread, there is nothing to resume: start a new run on that thread with `run --thread`. The harness does not yet guard a command that was running at the crash. After a resume, that command can run a second time.
+The harness saves the checkpoint of each step before the next step starts. If the process stops before the first checkpoint of a new thread, the harness did not save the prompt, and there is nothing to resume. `resume` and `run --thread` can report that the thread does not exist. Start a new run with no `--thread`. The sandbox that the stopped run created is not destroyed. It expires when its lifetime (`sandbox.lifetimeSeconds`) ends. The harness does not yet guard a command that was running at the crash. After a resume, that command can run a second time.
 
 ### End a thread
 
