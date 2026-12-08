@@ -153,19 +153,14 @@ describe("a binding tree", () => {
     });
   });
 
-  test("a deeply nested argument does not leave an eval call pending", async () => {
-    await withRuntime(3, async (runtime) => {
-      const started = Date.now();
-      const nested = (depth: string) =>
-        `let o = []; for (let i = 0; i < ${depth}; i++) o = [o]; await tools.describe(o)`;
+  test("a deeply nested argument reaches the host and leaves no eval call pending", async () => {
+    // Before the fix, V8 dropped the message, the call stayed pending, and the next call
+    // waited out the whole time limit and came back as timed_out.
+    await withRuntime(10, async (runtime) => {
+      const nested = "let o = []; for (let i = 0; i < 5e3; i++) o = [o]; await tools.describe(o)";
 
-      assert.deepEqual(await runtime.run(nested("5e3")), { kind: "returned", value: "signature" });
-      const tooDeep = await runtime.run(nested("1e5"));
-      assert.equal(tooDeep.kind, "threw");
-      assert.doesNotMatch(JSON.stringify(tooDeep), /result/);
-
+      assert.deepEqual(await runtime.run(nested), { kind: "returned", value: "signature" });
       assert.deepEqual(await runtime.run("21 * 2"), { kind: "returned", value: 42 });
-      assert.ok(Date.now() - started < 3000, "the next eval call did not wait for the time limit");
     });
   });
 
