@@ -7,6 +7,7 @@ import {
   crash,
   effectCount,
   killScene,
+  rollBackToUnsavedToolStep,
   waitForOutput,
   waitUntil,
   type KillScene,
@@ -75,6 +76,24 @@ describe("resume after a crash during a model call (kill test 1)", () => {
     assert.equal(await effectCount(threadId, "counter.txt"), 1);
     // Steps 0 and 1 were made once. The held step 2 was made again.
     assert.deepEqual(scene.calls(), [0, 1, 2, 2]);
+  });
+
+  test("a crash after a tool step finished and before its checkpoint was saved can be resumed", async () => {
+    const scene = killScene();
+    const script: Script = [execute(countEffect("counter.txt")), { text: "All done." }];
+    const finished = await runCli(["run", "work"], { script, env: scene.env });
+    assert.equal(finished.exitCode, 0, finished.stderr);
+    assert.ok(finished.threadId);
+    await rollBackToUnsavedToolStep(finished.threadId);
+
+    const resumed = await runCli(["resume", finished.threadId], { script, env: scene.env });
+
+    assert.equal(resumed.exitCode, 0, resumed.stderr);
+    assert.doesNotMatch(resumed.stdout, /Nothing to resume/);
+    assert.match(resumed.stdout, /^All done\.$/m);
+    assert.match(resumed.stdout, /^state: completed$/m);
+    assert.equal(await effectCount(finished.threadId, "counter.txt"), 1, "the command ran once");
+    assert.deepEqual(scene.calls(), [0, 1, 1], "the final model call was made again");
   });
 
   test("a crash during the first model call of a new thread can be resumed", async () => {

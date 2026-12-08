@@ -50,19 +50,21 @@ export class RunLock {
 
 /** What the harness can see of the graph state of a thread. */
 export interface ThreadSnapshot {
-  /** The nodes that the graph runs next. Empty when the last run reached its end. */
-  readonly next: readonly string[];
-  /** The nodes in `next`. A node that threw has an `error`. */
+  /**
+   * The tasks of the step after the latest checkpoint. Empty when the last run reached its end.
+   * A task that threw has an `error`. A task that finished before its checkpoint was saved has
+   * a result, and the graph does not list it in `next`.
+   */
   readonly tasks: readonly { readonly error?: unknown }[];
 }
 
 /**
- * Work is pending, and no node threw. A run that fails or stops at the limit leaves pending work
- * too, but its node has an error, and the process that ran it ended on its own terms. Only
- * a process that died leaves pending work with no error.
+ * A task is left, and no task threw. A run that fails or stops at the limit leaves a task too,
+ * but that task has an error, and the process that ran it ended on its own terms. Only a
+ * process that died leaves tasks with no error.
  */
-const isInterrupted = ({ next, tasks }: ThreadSnapshot): boolean =>
-  next.length > 0 && !tasks.some((task) => task.error !== undefined);
+const isInterrupted = ({ tasks }: ThreadSnapshot): boolean =>
+  tasks.length > 0 && tasks.every((task) => task.error === undefined);
 
 /**
  * The run state of a thread, from the run lock and the checkpoint. Nothing stores it, because

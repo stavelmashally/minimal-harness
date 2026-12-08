@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CALL_LOG_ENV, type Script } from "../../src/scripted-model.ts";
 import type { CliResult, RunningCli } from "./cli.ts";
-import { readSandboxFile } from "./services.ts";
+import pg from "pg";
+import { readSandboxFile, serviceEnv } from "./services.ts";
 
 /**
  * The tools of a kill test. A kill test stops the CLI with `kill -9` at a chosen moment, runs
@@ -80,6 +81,38 @@ export async function crash(cli: RunningCli): Promise<CliResult> {
     throw new Error(`The CLI ended before the kill. ${result.stdout}${result.stderr}`);
   }
   return result;
+}
+
+/**
+ * Put a thread back into the state that a kill leaves when it falls after the tool calls of a
+ * step saved their results, and before the checkpoint of that step was saved. The latest tool
+ * step keeps its results, and the checkpoints after it are deleted.
+ *
+ * The window is a few milliseconds wide, so a test that kills on a marker hits it only by luck.
+ */
+export async function rollBackToUnsavedToolStep(threadId: string): Promise<void> {
+  const client = new pg.Client({ connectionString: serviceEnv.DATABASE_URL });
+  await client.connect();
+  try {
+    // Each tool call is a push task. Its results are saved under the checkpoint before it.
+    const { rows } = await client.query<{ id: string }>(
+      `select max(checkpoint_id) as id from checkpoint_writes
+       where thread_id = $1 and task_path like '~__pregel_push%'`,
+      [threadId],
+    );
+    const toolStep = rows[0]?.id;
+    if (!toolStep) throw new Error(`Thread ${threadId} has no tool step.`);
+    await client.query("delete from checkpoints where thread_id = $1 and checkpoint_id > $2", [
+      threadId,
+      toolStep,
+    ]);
+    await client.query(
+      "delete from checkpoint_writes where thread_id = $1 and checkpoint_id > $2",
+      [threadId, toolStep],
+    );
+  } finally {
+    await client.end();
+  }
 }
 
 /** A command that adds one line to a file in the workspace. The lines count how often it ran. */
