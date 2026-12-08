@@ -2,8 +2,13 @@ import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { buildStateReader } from "../../src/agent.ts";
+import { CodeRuntime } from "../../src/code-runtime.ts";
+import { createModel } from "../../src/model.ts";
 import { CALL_LOG_ENV, type Script } from "../../src/scripted-model.ts";
 import type { CliResult, RunningCli } from "./cli.ts";
+import type { BaseMessage } from "@langchain/core/messages";
+import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
 import { readSandboxFile, serviceEnv } from "./services.ts";
 
@@ -112,6 +117,46 @@ export async function rollBackToUnsavedToolStep(threadId: string): Promise<void>
     );
   } finally {
     await client.end();
+  }
+}
+
+/** How many tool calls of a thread saved their results. */
+export async function savedToolResults(threadId: string): Promise<number> {
+  const client = new pg.Client({ connectionString: serviceEnv.DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ n: number }>(
+      `select count(distinct task_id)::int as n from checkpoint_writes
+       where thread_id = $1 and task_path like '~__pregel_push%'`,
+      [threadId],
+    );
+    return rows[0]?.n ?? 0;
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * The messages in the latest checkpoint of a thread. The checkpoint saves the messages as
+ * changes, so only the graph can put them together.
+ */
+export async function checkpointMessages(threadId: string): Promise<BaseMessage[]> {
+  const pool = new pg.Pool({ connectionString: serviceEnv.DATABASE_URL });
+  const codeRuntime = new CodeRuntime({ limitSeconds: 1 });
+  try {
+    const reader = buildStateReader({
+      model: createModel({ provider: "scripted", script: [{ text: "unused" }] }),
+      checkpointer: new PostgresSaver(pool),
+      codeRuntime,
+      limits: { maxModelCalls: 1, modelAttempts: 1, retryBackoffMs: 0, evalTimeoutSeconds: 1 },
+    });
+    const state: { values: { messages: BaseMessage[] } } = await reader.getState({
+      configurable: { thread_id: threadId },
+    });
+    return state.values.messages;
+  } finally {
+    codeRuntime.dispose();
+    await pool.end();
   }
 }
 

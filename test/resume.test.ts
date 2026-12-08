@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
+import { AIMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import pg from "pg";
 import { runCli, startCli } from "./helpers/cli.ts";
 import {
   countEffect,
+  checkpointMessages,
   crash,
   effectCount,
   killScene,
   rollBackToUnsavedToolStep,
+  savedToolResults,
   waitForOutput,
   waitUntil,
   type KillScene,
@@ -16,6 +19,7 @@ import { OtlpReceiver } from "./helpers/otlp.ts";
 import {
   destroySandboxOf,
   destroyTrackedSandboxes,
+  readSandboxFile,
   sandboxIdOf,
   serviceEnv,
 } from "./helpers/services.ts";
@@ -151,6 +155,94 @@ describe("resume after a crash during a model call (kill test 1)", () => {
     assert.match(resumed.stdout, /^Told\.$/m);
     assert.notEqual(await sandboxIdOf(threadId), lost);
     assert.equal(await effectCount(threadId, "counter.txt"), 0, "the workspace is new");
+  });
+});
+
+describe("resume after a crash during a tool call, with the sandbox lost", () => {
+  /** A command that marks that it started, then runs until the yield window ends. */
+  const longCommand = execute("touch started; sleep 600");
+  const YIELD_SECONDS = 10;
+  const NOTICE = "The workspace is reset.";
+
+  /**
+   * Each tool call of an assistant message has its tool result right after that message, and
+   * the notice is in the conversation once. Anthropic rejects a conversation where a message
+   * comes between a tool call and its result.
+   */
+  function assertValidConversation(messages: BaseMessage[]): void {
+    const order = messages.map((message) => message.type).join(",");
+    messages.forEach((message, index) => {
+      if (!AIMessage.isInstance(message) || !message.tool_calls?.length) return;
+      const callIds = message.tool_calls.map((call) => call.id).toSorted();
+      const results = messages.slice(index + 1, index + 1 + callIds.length);
+      assert.ok(
+        results.every((result) => ToolMessage.isInstance(result)),
+        order,
+      );
+      const resultIds = results.map((result) => (result as ToolMessage).tool_call_id).toSorted();
+      assert.deepEqual(resultIds, callIds, order);
+    });
+    const notices = messages.filter(
+      (message) => message.type === "human" && message.text.includes(NOTICE),
+    );
+    assert.equal(notices.length, 1, order);
+  }
+
+  async function crashDuringTool(scene: KillScene, script: Script, finishedCalls: number) {
+    const cli = startCli(["run", "work"], { script, env: scene.env, yieldSeconds: YIELD_SECONDS });
+    await waitForOutput(cli, /^thread: \S+$/m);
+    const threadId = /^thread: (\S+)$/m.exec(cli.output())![1]!;
+    await waitUntil(
+      () =>
+        readSandboxFile(threadId, "/workspace/started").then(
+          () => true,
+          () => false,
+        ),
+      "the long command to start",
+    );
+    await waitUntil(
+      async () => (await savedToolResults(threadId)) === finishedCalls,
+      `${finishedCalls} saved tool results`,
+    );
+    await crash(cli);
+    await destroySandboxOf(threadId);
+    return threadId;
+  }
+
+  test("one pending tool call gets its result before the notice", async () => {
+    const scene = killScene();
+    const script: Script = [longCommand, { text: "Told.", expectInput: NOTICE }];
+    const threadId = await crashDuringTool(scene, script, 0);
+
+    const resumed = await runCli(["resume", threadId], {
+      script,
+      env: scene.env,
+      yieldSeconds: YIELD_SECONDS,
+    });
+
+    assert.equal(resumed.exitCode, 0, resumed.stderr);
+    assert.match(resumed.stdout, /^Told\.$/m);
+    assertValidConversation(await checkpointMessages(threadId));
+  });
+
+  test("parallel tool calls, one finished and one pending, get their results before the notice", async () => {
+    const scene = killScene();
+    const script: Script = [
+      { toolCalls: [...execute(countEffect("a.txt")).toolCalls, ...longCommand.toolCalls] },
+      { text: "Told.", expectInput: NOTICE },
+    ];
+    const threadId = await crashDuringTool(scene, script, 1);
+
+    const resumed = await runCli(["resume", threadId], {
+      script,
+      env: scene.env,
+      yieldSeconds: YIELD_SECONDS,
+    });
+
+    assert.equal(resumed.exitCode, 0, resumed.stderr);
+    assert.match(resumed.stdout, /^Told\.$/m);
+    assertValidConversation(await checkpointMessages(threadId));
+    assert.equal(await effectCount(threadId, "a.txt"), 0, "the finished call did not run again");
   });
 });
 

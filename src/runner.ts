@@ -1,7 +1,12 @@
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { AIMessage, ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
-import { buildAgent, buildStateReader, isModelCallLimitError } from "./agent.ts";
+import {
+  buildAgent,
+  buildStateReader,
+  isModelCallLimitError,
+  saveWorkspaceReset,
+} from "./agent.ts";
 import type { Config } from "./config.ts";
 import { CodeRuntime } from "./code-runtime.ts";
 import { createModel } from "./model.ts";
@@ -155,11 +160,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         // A resume has no new user message to carry the notice, so the notice goes into the
         // checkpoint first. The thread is rebound after that: a crash in between makes the
         // next resume replace the sandbox again and repeat the notice, and a repeat is harmless.
-        if (intent.kind === "resume") {
-          await agent.updateState(graphConfig, {
-            messages: [{ role: "user", content: WORKSPACE_RESET_NOTICE }],
-          });
-        }
+        if (intent.kind === "resume") await saveWorkspaceReset(agent, checkpointer, graphConfig);
         await threads.rebind(threadId, backend.id);
       }
       await backend.renew();
