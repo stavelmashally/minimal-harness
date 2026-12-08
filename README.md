@@ -70,6 +70,12 @@ The exit code of the CLI shows the state:
 | Bad arguments or bad configuration | 2 |
 | `stopped_at_limit` | 3 |
 
+### The eval tool
+
+`eval` runs JavaScript that the model wrote in an isolated QuickJS runtime inside the harness process. The CLI prints the code after `js>` and the result on the next lines. Only the value that the code returns goes back to the model. A thrown error goes back as a tool error, and the run continues.
+
+Variables last for one run. The code has no network, no host files, no host process and no environment variables. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, wall-clock time) is stopped with a tool error, and the variables of that run are lost.
+
 ### Run without a model key
 
 A scripted model can replace the real model. The script in `examples/hello.script.json` makes one file and ends. Set `HARNESS_CONFIG=examples/scripted.config.ts` in `.env`, or on the command line:
@@ -88,7 +94,7 @@ The model follows a background command through `execute`, with `bgcmd` in the sa
 
 ### Configuration
 
-`harness.config.ts` sets the model, the sandbox image, the yield window and the limits. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
+`harness.config.ts` sets the model, the sandbox image, the yield window and the limits (`maxModelCalls` and `evalTimeoutSeconds`). If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
 
 ## Security notes
 

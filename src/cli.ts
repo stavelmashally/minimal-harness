@@ -54,6 +54,12 @@ function render(event: RunEvent): void {
     case "command_output":
       console.log(event.output);
       break;
+    case "eval_started":
+      console.log(`js> ${event.code}`);
+      break;
+    case "eval_output":
+      console.log(event.output);
+      break;
     case "run_ended":
       if (event.error) console.error(`error: ${event.error}`);
       console.log(`thread: ${event.threadId}`);

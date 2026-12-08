@@ -14,4 +14,6 @@ export type RunEvent =
   | { type: "text"; text: string }
   | { type: "command_started"; toolCallId: string; command: string }
   | { type: "command_output"; toolCallId: string; output: string }
+  | { type: "eval_started"; toolCallId: string; code: string }
+  | { type: "eval_output"; toolCallId: string; output: string }
   | { type: "run_ended"; threadId: ThreadId; outcome: RunOutcome; error?: string };
