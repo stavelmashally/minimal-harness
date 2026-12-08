@@ -105,6 +105,12 @@ services:
       OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:?Run scripts/setup.sh to create .env}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       HARNESS_CONFIG: ${HARNESS_CONFIG:-}
+      # Traces go to Jaeger by default. Jaeger takes traces only, so metrics are off until you
+      # point the endpoint at a collector and set OTEL_METRICS_EXPORTER=otlp in .env.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+      OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT:-}
 
 volumes:
   postgres-data:

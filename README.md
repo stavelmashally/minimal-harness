@@ -102,6 +102,21 @@ A command that is still running at the end of the window continues in the backgr
 
 The model follows a background command through `execute`, with `bgcmd` in the sandbox: `bgcmd wait <id>`, `bgcmd output <id>` and `bgcmd kill <id>`. A wait ends within the yield window. Output over 24,000 characters is cut in the middle, and the log file has all of it.
 
+### Telemetry
+
+The harness sends one OpenTelemetry trace for each run. The trace has a span for the run (`invoke_agent`), a span for each model call (`chat`) and a span for each tool call (`execute_tool`). Each span has the thread ID as `gen_ai.conversation.id`. A model call span has the model and the token counts. The harness also sends metrics for input tokens, output tokens and duration. The names follow the OpenTelemetry `gen_ai` conventions, version 0.1.0 of `semantic-conventions-genai`. No vendor product is involved.
+
+In Docker Compose the harness sends traces to Jaeger. Open it at <http://localhost:26686> and choose the service `minimal-harness`. Jaeger takes traces only, so metrics are off by default.
+
+To use another backend, set these variables in `.env`:
+
+- `OTEL_EXPORTER_OTLP_ENDPOINT` is the OTLP/HTTP address of the backend, for example `http://collector:4318`. The standard per-signal variables (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`) work too. The protocol is `http/protobuf`, or `http/json` with `OTEL_EXPORTER_OTLP_PROTOCOL`.
+- `OTEL_METRICS_EXPORTER=otlp` turns metrics on in Compose.
+
+With no endpoint set, the harness sends nothing. If the endpoint is not reachable, the run is not affected. The CLI waits at most 3 seconds at the end to send the last data, and prints one warning line.
+
+Prompts, commands, output and tool arguments are not in the spans. Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add them. The harness does not send content as events, so `EVENT_ONLY` and `SPAN_AND_EVENT` are a configuration error.
+
 ### Configuration
 
 `harness.config.ts` sets the model, the sandbox image, the yield window and the limits (`maxModelCalls` and `evalTimeoutSeconds`). If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.

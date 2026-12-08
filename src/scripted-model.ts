@@ -1,6 +1,7 @@
 import {
   BaseChatModel,
   type BaseChatModelParams,
+  type LangSmithParams,
 } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
@@ -20,6 +21,7 @@ const stepSchema = z
     failTimes: z.number().int().positive().optional(),
     /** The failure is not transient, so a retry cannot help. */
     failPermanently: z.boolean().optional(),
+    usage: z.object({ inputTokens: z.number().int(), outputTokens: z.number().int() }).optional(),
   })
   .refine((step) => step.text !== undefined || (step.toolCalls?.length ?? 0) > 0, {
     message: "a step needs text or tool calls",
@@ -27,6 +29,9 @@ const stepSchema = z
 
 export const scriptSchema = z.array(stepSchema).min(1);
 export type Script = z.infer<typeof scriptSchema>;
+
+/** The token counts of a step that sets no `usage`. */
+const DEFAULT_USAGE = { inputTokens: 10, outputTokens: 5 };
 
 /** `{{command_id}}` in a string argument becomes the latest "Command ID: <id>" that a tool result named. */
 const fillCommandId = (value: string, messages: BaseMessage[]): string => {
@@ -63,6 +68,10 @@ export class ScriptedChatModel extends BaseChatModel {
 
   _llmType(): string {
     return "scripted";
+  }
+
+  override getLsParams(): LangSmithParams {
+    return { ls_provider: "scripted", ls_model_name: this.modelName, ls_model_type: "chat" };
   }
 
   override bindTools(tools: unknown[]): ScriptedChatModel {
@@ -102,6 +111,7 @@ export class ScriptedChatModel extends BaseChatModel {
         `Step ${index} expected the user input not to contain "${step.rejectInput}".`,
       );
     }
+    const usage = step.usage ?? DEFAULT_USAGE;
     const message = new AIMessage({
       content: step.text ?? "",
       tool_calls: (step.toolCalls ?? []).map((call, i) => ({
@@ -115,6 +125,15 @@ export class ScriptedChatModel extends BaseChatModel {
         id: `call_${index}_${i}`,
         type: "tool_call" as const,
       })),
+      usage_metadata: {
+        input_tokens: usage.inputTokens,
+        output_tokens: usage.outputTokens,
+        total_tokens: usage.inputTokens + usage.outputTokens,
+      },
+      response_metadata: {
+        model_name: this.modelName,
+        finish_reason: (step.toolCalls?.length ?? 0) > 0 ? "tool_calls" : "stop",
+      },
     });
     return { generations: [{ message, text: step.text ?? "" }] };
   }

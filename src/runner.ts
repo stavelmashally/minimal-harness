@@ -11,6 +11,7 @@ import {
   WORKSPACE_RESET_NOTICE,
   type SandboxBackend,
 } from "./sandbox.ts";
+import { startRunTrace } from "./telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
 import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
@@ -90,11 +91,13 @@ export async function* run(
     const thread = continuing === undefined ? undefined : await threads.findOpen(continuing);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
     yield { type: "run_started", threadId };
+    const runTrace = startRunTrace(threadId);
     codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
 
     let backend: SandboxBackend | undefined;
     let outcome: RunOutcome = "completed";
     let error: string | undefined;
+    let failure: unknown;
     try {
       const acquired = await acquireSandbox(config.sandbox, thread?.sandboxId);
       backend = acquired.backend;
@@ -116,11 +119,13 @@ export async function* run(
         configurable: { thread_id: threadId },
         streamMode: "updates",
         recursionLimit: Number.MAX_SAFE_INTEGER,
+        callbacks: runTrace.callbacks,
       });
       for await (const update of updates) yield* eventsOf(update);
     } catch (caught) {
       outcome = outcomeOf(caught);
       error = messageOf(caught);
+      failure = caught;
     }
     try {
       await backend?.renew();
@@ -128,8 +133,10 @@ export async function* run(
       if (outcome === "completed") {
         outcome = "failed";
         error = messageOf(caught);
+        failure = caught;
       }
     }
+    runTrace.end(outcome, failure);
     yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
   } finally {
     codeRuntime?.dispose();
