@@ -56,9 +56,17 @@ A scripted model can replace the real model. The script in `examples/hello.scrip
 HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "make a file"
 ```
 
+### Long commands
+
+A command that ends within the yield window returns its output and exit code. The yield window is `sandbox.yieldSeconds` in `harness.config.ts`. It is 30 seconds by default, and the model cannot change it.
+
+A command that is still running at the end of the window continues in the background. `execute` returns its command ID, the output so far and a log file in the sandbox. The log file holds all output of the command. It stays in the sandbox if the harness stops.
+
+The model follows a background command through `execute`, with `bgcmd` in the sandbox: `bgcmd wait <id>`, `bgcmd output <id>` and `bgcmd kill <id>`. A wait ends within the yield window. Output over 24,000 characters is cut in the middle, and the log file has all of it.
+
 ### Configuration
 
-`harness.config.ts` sets the model, the sandbox image and the limits. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
+`harness.config.ts` sets the model, the sandbox image, the yield window and the limits. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
 
 ## Security notes
 

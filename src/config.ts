@@ -12,7 +12,7 @@ const fileConfigSchema = z.object({
   sandbox: z.object({
     image: z.string().min(1),
     lifetimeSeconds: z.number().int().positive(),
-    commandTimeoutSeconds: z.number().int().positive(),
+    yieldSeconds: z.number().int().positive().default(30),
     requestTimeoutSeconds: z.number().int().positive(),
   }),
   limits: z.object({ maxModelCalls: z.number().int().positive() }),
@@ -39,7 +39,7 @@ export interface Config {
   readonly sandbox: {
     readonly image: string;
     readonly lifetimeSeconds: number;
-    readonly commandTimeoutSeconds: number;
+    readonly yieldSeconds: number;
     readonly requestTimeoutSeconds: number;
     readonly domain: string;
     readonly apiKey: string;

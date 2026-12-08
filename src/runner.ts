@@ -67,7 +67,12 @@ export async function* run(config: Config, prompt: string): AsyncGenerator<RunEv
     const backend = await createSandbox(config.sandbox);
     await threads.bind(threadId, backend.id);
 
-    const agent = buildAgent({ model: createModel(config.model), backend, checkpointer });
+    const agent = buildAgent({
+      model: createModel(config.model),
+      backend,
+      yieldSeconds: config.sandbox.yieldSeconds,
+      checkpointer,
+    });
     const updates = await agent.stream(
       { messages: [{ role: "user", content: prompt }] },
       {

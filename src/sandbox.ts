@@ -5,7 +5,9 @@ import {
   type FileDownloadResponse,
   type FileUploadResponse,
 } from "deepagents";
+import { installCommandHelper } from "./command-helper.ts";
 import type { Config } from "./config.ts";
+import { ProcessManager, render } from "./process-manager.ts";
 
 export const WORKSPACE = "/workspace";
 
@@ -14,26 +16,22 @@ type SandboxConfig = Config["sandbox"];
 class OpenSandboxBackend extends BaseSandbox {
   readonly id: string;
   private readonly sandbox: Sandbox;
-  private readonly commandTimeoutSeconds: number;
+  private readonly processManager: ProcessManager;
+  private readonly yieldSeconds: number;
 
-  constructor(sandbox: Sandbox, commandTimeoutSeconds: number) {
+  constructor(sandbox: Sandbox, yieldSeconds: number) {
     super();
     this.sandbox = sandbox;
-    this.commandTimeoutSeconds = commandTimeoutSeconds;
+    this.yieldSeconds = yieldSeconds;
+    this.processManager = new ProcessManager(sandbox.commands, {
+      workingDirectory: WORKSPACE,
+      yieldSeconds,
+    });
     this.id = sandbox.id;
   }
 
   async execute(command: string): Promise<ExecuteResponse> {
-    const run = await this.sandbox.commands.run(command, {
-      workingDirectory: WORKSPACE,
-      timeoutSeconds: this.commandTimeoutSeconds,
-    });
-    const logs = [...run.logs.stdout, ...run.logs.stderr].sort((a, b) => a.timestamp - b.timestamp);
-    let output = logs.map((line) => line.text).join("");
-    if (run.error?.name === "CommandTimeout") {
-      output += `\n[Command timed out after ${this.commandTimeoutSeconds} seconds]`;
-    }
-    return { output, exitCode: run.exitCode ?? null, truncated: false };
+    return render(await this.processManager.run(command), this.yieldSeconds);
   }
 
   async uploadFiles(files: Array<[string, Uint8Array]>): Promise<FileUploadResponse[]> {
@@ -73,6 +71,12 @@ export async function createSandbox(config: SandboxConfig): Promise<SandboxBacke
     image: config.image,
     timeoutSeconds: config.lifetimeSeconds,
   });
-  await sandbox.commands.run(`mkdir -p ${WORKSPACE}`);
-  return new OpenSandboxBackend(sandbox, config.commandTimeoutSeconds);
+  try {
+    await sandbox.commands.run(`mkdir -p ${WORKSPACE}`);
+    await installCommandHelper(sandbox, config.yieldSeconds);
+  } catch (error) {
+    await sandbox.kill().catch(() => undefined);
+    throw error;
+  }
+  return new OpenSandboxBackend(sandbox, config.yieldSeconds);
 }

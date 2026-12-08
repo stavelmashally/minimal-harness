@@ -1,6 +1,7 @@
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { createDeepAgent, registerHarnessProfile } from "deepagents";
 import type { HarnessModel } from "./model.ts";
+import { yieldPrompt } from "./process-manager.ts";
 import { WORKSPACE, type SandboxBackend } from "./sandbox.ts";
 
 const HIDDEN_TOOLS = [
@@ -19,6 +20,7 @@ const SYSTEM_PROMPT = `You work on a computer through one tool, execute. It runs
 export function buildAgent(options: {
   model: HarnessModel;
   backend: SandboxBackend;
+  yieldSeconds: number;
   checkpointer: BaseCheckpointSaver;
 }) {
   registerHarnessProfile(options.model.profileKey, {
@@ -29,6 +31,6 @@ export function buildAgent(options: {
     model: options.model.chat,
     backend: options.backend,
     checkpointer: options.checkpointer,
-    systemPrompt: SYSTEM_PROMPT,
+    systemPrompt: `${SYSTEM_PROMPT} ${yieldPrompt(options.yieldSeconds)}`,
   });
 }

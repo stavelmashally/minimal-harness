@@ -2,7 +2,7 @@ import {
   BaseChatModel,
   type BaseChatModelParams,
 } from "@langchain/core/language_models/chat_models";
-import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { z } from "zod";
 
@@ -20,6 +20,16 @@ const stepSchema = z
 
 export const scriptSchema = z.array(stepSchema).min(1);
 export type Script = z.infer<typeof scriptSchema>;
+
+/** `{{command_id}}` in a string argument becomes the latest "Command ID: <id>" that a tool result named. */
+const fillCommandId = (value: string, messages: BaseMessage[]): string => {
+  const ids = messages
+    .filter((message) => ToolMessage.isInstance(message))
+    .flatMap((message) =>
+      [...message.text.matchAll(/Command ID: (\w+)/g)].map((match) => match[1]),
+    );
+  return value.replaceAll("{{command_id}}", ids.at(-1) ?? "");
+};
 
 const toolName = (tool: unknown): string => {
   const named = tool as { name?: string; function?: { name?: string } };
@@ -68,7 +78,12 @@ export class ScriptedChatModel extends BaseChatModel {
       content: step.text ?? "",
       tool_calls: (step.toolCalls ?? []).map((call, i) => ({
         name: call.name,
-        args: call.args,
+        args: Object.fromEntries(
+          Object.entries(call.args).map(([key, value]) => [
+            key,
+            typeof value === "string" ? fillCommandId(value, messages) : value,
+          ]),
+        ),
         id: `call_${index}_${i}`,
         type: "tool_call" as const,
       })),
