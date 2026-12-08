@@ -22,6 +22,8 @@ export interface CliOptions {
   maxModelCalls?: number;
   /** Seconds of the yield window. `null` leaves it out, so the default applies. */
   yieldSeconds?: number | null;
+  /** The sandbox lifetime in the configuration. The default is one hour. */
+  lifetimeSeconds?: number;
   env?: Record<string, string>;
 }
 
@@ -35,6 +37,7 @@ function writeScriptedConfig(
   script: Script,
   maxModelCalls: number,
   yieldSeconds: number | null,
+  lifetimeSeconds: number,
 ): string {
   const dir = mkdtempSync(join(tmpdir(), "harness-test-"));
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
@@ -44,7 +47,7 @@ function writeScriptedConfig(
     `import { defineConfig } from ${JSON.stringify(CONFIG_MODULE)};
 export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
-  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: 3600, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
+  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
   limits: { maxModelCalls: ${maxModelCalls} },
 });
 `,
@@ -61,6 +64,7 @@ export function startCli(args: string[], options: CliOptions = {}): RunningCli {
       options.script,
       options.maxModelCalls ?? 200,
       options.yieldSeconds === undefined ? 2 : options.yieldSeconds,
+      options.lifetimeSeconds ?? 3600,
     );
   }
 

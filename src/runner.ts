@@ -5,9 +5,14 @@ import pg from "pg";
 import { buildAgent } from "./agent.ts";
 import type { Config } from "./config.ts";
 import { createModel } from "./model.ts";
-import { createSandbox } from "./sandbox.ts";
-import { ThreadStore } from "./threads.ts";
-import { newThreadId, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
+import {
+  acquireSandbox,
+  destroySandbox,
+  WORKSPACE_RESET_NOTICE,
+  type SandboxBackend,
+} from "./sandbox.ts";
+import { setupSchema, ThreadStore } from "./threads.ts";
+import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
 /** One agent loop step is a model call plus a tool call, plus the start. */
 const recursionLimit = (maxModelCalls: number): number => 2 * maxModelCalls + 1;
@@ -35,57 +40,82 @@ function* eventsOf(update: unknown): Generator<RunEvent> {
   }
 }
 
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 const outcomeOf = (error: unknown): RunOutcome =>
   error instanceof GraphRecursionError ? "stopped_at_limit" : "failed";
 
-/** An arbitrary key. All processes that set up the schema take this one lock. */
-const SCHEMA_LOCK_KEY = 7_283_419;
-
-/** Create the tables. Processes that start together take turns, so a fresh database is safe. */
-async function setupSchema(pool: pg.Pool, checkpointer: PostgresSaver): Promise<void> {
-  const lock = await pool.connect();
-  try {
-    await lock.query("select pg_advisory_lock($1)", [SCHEMA_LOCK_KEY]);
-    await checkpointer.setup();
-    await new ThreadStore(pool).setup();
-  } finally {
-    // Closing the connection also drops the lock, so a failed unlock is harmless.
-    lock.release(true);
-  }
-}
-
-export async function* run(config: Config, prompt: string): AsyncGenerator<RunEvent> {
-  const threadId: ThreadId = newThreadId();
-  yield { type: "run_started", threadId };
-
+export async function* run(
+  config: Config,
+  prompt: string,
+  continuing?: ThreadId,
+): AsyncGenerator<RunEvent> {
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   const checkpointer = new PostgresSaver(pool);
   try {
     await setupSchema(pool, checkpointer);
     const threads = new ThreadStore(pool);
+    const thread = continuing === undefined ? undefined : await threads.findOpen(continuing);
+    const threadId: ThreadId = thread ? thread.id : newThreadId();
+    yield { type: "run_started", threadId };
 
-    const backend = await createSandbox(config.sandbox);
-    await threads.bind(threadId, backend.id);
+    let backend: SandboxBackend | undefined;
+    let outcome: RunOutcome = "completed";
+    let error: string | undefined;
+    try {
+      const acquired = await acquireSandbox(config.sandbox, thread?.sandboxId);
+      backend = acquired.backend;
+      if (acquired.kind === "created") await threads.bind(threadId, backend.id);
+      if (acquired.kind === "replaced") await threads.rebind(threadId, backend.id);
+      await backend.renew();
 
-    const agent = buildAgent({
-      model: createModel(config.model),
-      backend,
-      yieldSeconds: config.sandbox.yieldSeconds,
-      checkpointer,
-    });
-    const updates = await agent.stream(
-      { messages: [{ role: "user", content: prompt }] },
-      {
-        configurable: { thread_id: threadId },
-        streamMode: "updates",
-        recursionLimit: recursionLimit(config.limits.maxModelCalls),
-      },
-    );
-    for await (const update of updates) yield* eventsOf(update);
-    yield { type: "run_ended", threadId, outcome: "completed" };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    yield { type: "run_ended", threadId, outcome: outcomeOf(error), error: message };
+      const input =
+        acquired.kind === "replaced" ? `${WORKSPACE_RESET_NOTICE}\n\n${prompt}` : prompt;
+      const agent = buildAgent({
+        model: createModel(config.model),
+        backend,
+        yieldSeconds: config.sandbox.yieldSeconds,
+        checkpointer,
+      });
+      const updates = await agent.stream(
+        { messages: [{ role: "user", content: input }] },
+        {
+          configurable: { thread_id: threadId },
+          streamMode: "updates",
+          recursionLimit: recursionLimit(config.limits.maxModelCalls),
+        },
+      );
+      for await (const update of updates) yield* eventsOf(update);
+    } catch (caught) {
+      outcome = outcomeOf(caught);
+      error = messageOf(caught);
+    }
+    try {
+      await backend?.renew();
+    } catch (caught) {
+      if (outcome === "completed") {
+        outcome = "failed";
+        error = messageOf(caught);
+      }
+    }
+    yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
+  } finally {
+    await pool.end();
+  }
+}
+
+/** Destroy the sandbox of a thread and mark the thread as ended. A second call does nothing. */
+export async function endThread(config: Config, threadId: ThreadId): Promise<void> {
+  const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  try {
+    await setupSchema(pool, new PostgresSaver(pool));
+    const threads = new ThreadStore(pool);
+    const thread = await threads.find(threadId);
+    if (thread === undefined) throw new UsageError(`Thread ${threadId} does not exist.`);
+    if (thread.ended) return;
+    await destroySandbox(config.sandbox, thread.sandboxId);
+    await threads.markEnded(threadId);
   } finally {
     await pool.end();
   }

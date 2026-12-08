@@ -39,6 +39,28 @@ thread: 2e77078e-d386-4cca-beba-57f1eea23720
 state: completed
 ```
 
+### Continue a thread
+
+Give the thread ID to `--thread` to start a new run on the same thread:
+
+```sh
+docker compose run --rm harness run "Show the file again" --thread 2e77078e-d386-4cca-beba-57f1eea23720
+```
+
+The agent has the full history of the thread. It works in the same sandbox, so it finds the files of the earlier runs. The harness sets the sandbox to expire 24 hours after the start of each run, and again after its end. This holds also when the run fails.
+
+If the sandbox is gone, for example after it expired, the harness creates a new sandbox. The model gets a notice that the workspace is reset. The files of the old sandbox do not return.
+
+A thread ID that does not exist, or that has ended, is a usage error with exit code 2. No sandbox is created.
+
+### End a thread
+
+```sh
+docker compose run --rm harness end 2e77078e-d386-4cca-beba-57f1eea23720
+```
+
+`end` destroys the sandbox of the thread. You cannot start a run on an ended thread. A second `end` on the same thread succeeds and does nothing.
+
 The exit code of the CLI shows the state:
 
 | State | Exit code |

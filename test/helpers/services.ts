@@ -1,4 +1,4 @@
-import { ConnectionConfig, Sandbox } from "@alibaba-group/opensandbox";
+import { ConnectionConfig, Sandbox, SandboxException } from "@alibaba-group/opensandbox";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 
@@ -15,6 +15,12 @@ export const serviceEnv = {
   OPENSANDBOX_API_KEY: required("OPENSANDBOX_API_KEY"),
 };
 
+const sandboxConnection = new ConnectionConfig({
+  domain: serviceEnv.OPENSANDBOX_DOMAIN,
+  apiKey: serviceEnv.OPENSANDBOX_API_KEY,
+  useServerProxy: true,
+});
+
 /** The threads that this test run started, each with the database that holds its sandbox ID. */
 const threads = new Map<string, string>();
 
@@ -22,10 +28,11 @@ export const trackThread = (threadId: string, databaseUrl: string): void => {
   threads.set(threadId, databaseUrl);
 };
 
-async function connectSandbox(
+/** The sandbox ID of a thread, as the database records it. */
+export async function sandboxIdOf(
   threadId: string,
   databaseUrl: string = serviceEnv.DATABASE_URL,
-): Promise<Sandbox> {
+): Promise<string> {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   try {
     const { rows } = await pool.query<{ sandbox_id: string }>(
@@ -33,27 +40,59 @@ async function connectSandbox(
       [threadId],
     );
     if (rows[0] === undefined) throw new Error(`No sandbox is bound to thread ${threadId}`);
-    return await Sandbox.connect({
-      sandboxId: rows[0].sandbox_id,
-      connectionConfig: new ConnectionConfig({
-        domain: serviceEnv.OPENSANDBOX_DOMAIN,
-        apiKey: serviceEnv.OPENSANDBOX_API_KEY,
-        useServerProxy: true,
-      }),
-    });
+    return rows[0].sandbox_id;
   } finally {
     await pool.end();
   }
+}
+
+async function connectSandbox(
+  threadId: string,
+  databaseUrl: string = serviceEnv.DATABASE_URL,
+): Promise<Sandbox> {
+  return Sandbox.connect({
+    sandboxId: await sandboxIdOf(threadId, databaseUrl),
+    connectionConfig: sandboxConnection,
+  });
 }
 
 export async function readSandboxFile(threadId: string, path: string): Promise<string> {
   return (await connectSandbox(threadId)).files.readFile(path);
 }
 
+/** Destroy the sandbox of a thread, as if it expired or crashed. */
+export async function destroySandboxOf(threadId: string): Promise<void> {
+  await (await connectSandbox(threadId)).kill();
+}
+
+/** True when OpenSandbox no longer knows the sandbox. */
+export async function sandboxIsGone(sandboxId: string): Promise<boolean> {
+  try {
+    await Sandbox.connect({ sandboxId, connectionConfig: sandboxConnection });
+    return false;
+  } catch (error) {
+    if (error instanceof SandboxException && error.error.code?.endsWith("SANDBOX_NOT_FOUND")) {
+      return true;
+    }
+    throw error;
+  }
+}
+
+/** The time at which OpenSandbox expires the sandbox of a thread. */
+export async function sandboxExpiryOf(threadId: string): Promise<Date> {
+  const info = await (await connectSandbox(threadId)).getInfo();
+  if (!info.expiresAt) throw new Error(`The sandbox of thread ${threadId} has no expiry`);
+  return new Date(info.expiresAt);
+}
+
 /** Destroy the sandboxes of the threads that this test run started. */
 export async function destroyTrackedSandboxes(): Promise<void> {
   for (const [threadId, databaseUrl] of threads) {
-    await (await connectSandbox(threadId, databaseUrl)).kill().catch(() => undefined);
+    await (
+      await connectSandbox(threadId, databaseUrl).catch(() => undefined)
+    )
+      ?.kill()
+      .catch(() => undefined);
   }
   threads.clear();
 }
