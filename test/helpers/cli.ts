@@ -20,6 +20,8 @@ export interface CliOptions {
   /** Replace the model with a scripted model that replays these steps. */
   script?: Script;
   maxModelCalls?: number;
+  /** Seconds of the yield window. `null` leaves it out, so the default applies. */
+  yieldSeconds?: number | null;
   env?: Record<string, string>;
 }
 
@@ -29,7 +31,11 @@ export interface RunningCli {
   result: Promise<CliResult>;
 }
 
-function writeScriptedConfig(script: Script, maxModelCalls: number): string {
+function writeScriptedConfig(
+  script: Script,
+  maxModelCalls: number,
+  yieldSeconds: number | null,
+): string {
   const dir = mkdtempSync(join(tmpdir(), "harness-test-"));
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
   const configPath = join(dir, "harness.config.ts");
@@ -38,7 +44,7 @@ function writeScriptedConfig(script: Script, maxModelCalls: number): string {
     `import { defineConfig } from ${JSON.stringify(CONFIG_MODULE)};
 export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
-  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: 3600, commandTimeoutSeconds: 60, requestTimeoutSeconds: 300 },
+  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: 3600, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
   limits: { maxModelCalls: ${maxModelCalls} },
 });
 `,
@@ -51,7 +57,11 @@ export function startCli(args: string[], options: CliOptions = {}): RunningCli {
   const env: NodeJS.ProcessEnv = { ...process.env, ...serviceEnv, ...options.env };
   delete env.HARNESS_CONFIG;
   if (options.script) {
-    env.HARNESS_CONFIG = writeScriptedConfig(options.script, options.maxModelCalls ?? 200);
+    env.HARNESS_CONFIG = writeScriptedConfig(
+      options.script,
+      options.maxModelCalls ?? 200,
+      options.yieldSeconds === undefined ? 2 : options.yieldSeconds,
+    );
   }
 
   const child = spawn(process.execPath, [CLI, ...args], { env });
