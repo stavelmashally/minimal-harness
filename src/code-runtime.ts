@@ -1,113 +1,203 @@
-import { ReplSession } from "@langchain/quickjs";
 import { ToolMessage } from "@langchain/core/messages";
 import { tool } from "langchain";
+import { Worker } from "node:worker_threads";
 import { z } from "zod";
-
-/** One async host function. Its argument and result are JSON values. */
-export type HostFunction = (args: never) => Promise<unknown>;
+import type {
+  FromWorker,
+  Shape,
+  ToWorker,
+  WireResult,
+  WorkerInit,
+} from "./code-runtime-protocol.ts";
+import { renderEvalResult, type EvalResult } from "./eval-output.ts";
 
 /**
- * A named object of async host functions. The eval code sees it as a frozen
- * global with the same name, for example `sandbox.readFile(...)`.
+ * One async host function. Its argument and result are JSON values. The signal
+ * aborts when the eval call times out or the code runtime stops.
  */
-export interface Binding {
-  readonly name: string;
-  readonly functions: Readonly<Record<string, HostFunction>>;
-}
+export type HostFunction = (args: unknown, signal: AbortSignal) => Promise<unknown>;
 
-export type EvalResult =
-  | { kind: "returned"; value: unknown }
-  | { kind: "threw"; message: string }
-  | { kind: "timed_out"; limitSeconds: number };
+/**
+ * Host functions in a tree. Each top-level name becomes a frozen global in the
+ * code runtime, frozen at every level, so `{ sandbox: { readFile } }` gives the
+ * eval code `sandbox.readFile(...)`.
+ */
+export interface BindingTree {
+  readonly [name: string]: HostFunction | BindingTree;
+}
 
 export const EVAL_TOOL_NAME = "eval";
 
-export interface EvalOutput {
-  readonly text: string;
-  readonly isError: boolean;
-}
+const WORKER_URL = new URL("./code-runtime-worker.ts", import.meta.url);
 
-/** The one place where an eval result becomes tool output. */
-export function renderEvalResult(result: EvalResult): EvalOutput {
-  switch (result.kind) {
-    case "returned":
-      return {
-        text:
-          typeof result.value === "string"
-            ? result.value
-            : (JSON.stringify(result.value) ?? "undefined"),
-        isError: false,
-      };
-    case "threw":
-      return { text: result.message, isError: true };
-    case "timed_out":
-      return {
-        text:
-          `The code ran longer than the limit of ${result.limitSeconds} seconds and was stopped. ` +
-          `The variables of earlier eval calls are lost.`,
-        isError: true,
-      };
-  }
-}
+const MEMORY_LIMIT_BYTES = 64 * 1024 * 1024;
+const MAX_STACK_SIZE_BYTES = 320 * 1024;
 
-const hostCallSchema = z.object({
-  binding: z.string(),
-  fn: z.string(),
-  args: z.unknown(),
-});
+const topLevelNamePattern = /^[A-Za-z_$][\w$]*$/;
 
-const bindingNamePattern = /^[A-Za-z_$][\w$]*$/;
-
-/**
- * The prelude runs once per session, before the model code. It wraps the flat
- * host function in one frozen object per binding and then removes the flat one.
- */
-function preludeFor(bindings: readonly Binding[]): string {
-  const shape = Object.fromEntries(bindings.map((b) => [b.name, Object.keys(b.functions)]));
-  return `(() => {
-  const host = globalThis.tools.hostCall;
-  delete globalThis.tools;
-  for (const [binding, names] of Object.entries(${JSON.stringify(shape)})) {
-    const object = {};
-    for (const fn of names) {
-      object[fn] = async (args) => JSON.parse(await host({ binding, fn, args: args ?? null }));
+function shapeOf(tree: BindingTree, path: readonly string[] = []): Shape {
+  const shape: Record<string, true | Shape> = {};
+  for (const [name, node] of Object.entries(tree)) {
+    if (path.length === 0 && !topLevelNamePattern.test(name)) {
+      throw new Error(`The binding name ${name} is not a valid identifier.`);
     }
-    Object.defineProperty(globalThis, binding, { value: Object.freeze(object), enumerable: true });
+    shape[name] = typeof node === "function" ? true : shapeOf(node, [...path, name]);
   }
-})();
-undefined`;
+  return shape;
+}
+
+function findFunction(tree: BindingTree, path: readonly string[]): HostFunction {
+  let node: HostFunction | BindingTree = tree;
+  for (const name of path) {
+    if (typeof node === "function" || !Object.hasOwn(node, name)) {
+      throw new Error(`${path.join(".")} does not exist.`);
+    }
+    node = node[name]!;
+  }
+  if (typeof node !== "function") throw new Error(`${path.join(".")} is not a function.`);
+  return node;
+}
+
+const reasonOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+function resultOf(result: WireResult): EvalResult {
+  return result.kind === "failed" ? { kind: "runtime_lost", reason: result.message } : result;
+}
+
+interface Running {
+  readonly controller: AbortController;
+  readonly resolve: (result: EvalResult) => void;
+  readonly timer: NodeJS.Timeout;
+}
+
+/** One worker thread and its QuickJS session. When it stops, a new one starts with no variables. */
+class EvalWorker {
+  alive = true;
+  private running: Running | undefined;
+  private readonly worker: Worker;
+  private readonly started: Promise<void>;
+  private readonly bindings: BindingTree;
+  private readonly limitSeconds: number;
+  private fault: string | undefined;
+
+  constructor(bindings: BindingTree, limitSeconds: number) {
+    this.bindings = bindings;
+    this.limitSeconds = limitSeconds;
+    const init: WorkerInit = {
+      shape: shapeOf(bindings),
+      memoryLimitBytes: MEMORY_LIMIT_BYTES,
+      maxStackSizeBytes: MAX_STACK_SIZE_BYTES,
+    };
+    // The worker gets no environment variables: the credentials of the harness stay out of its thread.
+    this.worker = new Worker(WORKER_URL, {
+      workerData: init,
+      env: {},
+      execArgv: [],
+      resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32 },
+    });
+    this.worker.unref();
+    this.started = new Promise((resolve, reject) => {
+      this.worker.on("message", (message: FromWorker) => {
+        switch (message.type) {
+          case "ready":
+            return resolve();
+          case "start_failed":
+            return reject(new Error(`it did not start. ${message.message}`));
+          case "host_call":
+            return void this.callHost(message.id, message.path, message.args);
+          case "eval_done": {
+            const result = resultOf(message.result);
+            return result.kind === "runtime_lost" ? this.stop(result) : this.finish(result);
+          }
+        }
+      });
+      // V8 cannot read a message that nests too deep, and it drops the message without a reply.
+      this.worker.on("messageerror", () => {
+        this.finish({
+          kind: "threw",
+          error: new Error("The result is nested too deep to leave the code runtime."),
+        });
+      });
+      this.worker.on("error", (error: Error) => {
+        this.fault = error.message;
+      });
+      this.worker.on("exit", (code) => {
+        const wasAlive = this.alive;
+        this.alive = false;
+        const reason = this.fault ?? `the worker thread ended with exit code ${code}`;
+        reject(new Error(reason));
+        if (wasAlive) this.finish({ kind: "runtime_lost", reason });
+      });
+    });
+    // Unhandled until a caller awaits it.
+    this.started.catch(() => undefined);
+  }
+
+  ready(): Promise<void> {
+    return this.started;
+  }
+
+  run(code: string): Promise<EvalResult> {
+    return new Promise((resolve) => {
+      if (!this.alive) return resolve({ kind: "runtime_lost", reason: "the worker thread ended" });
+      const timer = setTimeout(() => {
+        this.stop({ kind: "timed_out", limitSeconds: this.limitSeconds });
+      }, this.limitSeconds * 1000);
+      this.running = { controller: new AbortController(), resolve, timer };
+      this.post({ type: "eval", code });
+    });
+  }
+
+  /** End the worker thread. This stops code that no limit inside the VM can stop. */
+  stop(result: EvalResult): void {
+    this.alive = false;
+    this.finish(result);
+    void this.worker.terminate();
+  }
+
+  private finish(result: EvalResult): void {
+    const running = this.running;
+    if (!running) return;
+    this.running = undefined;
+    clearTimeout(running.timer);
+    running.controller.abort();
+    running.resolve(result);
+  }
+
+  private post(message: ToWorker): void {
+    try {
+      this.worker.postMessage(message);
+    } catch {
+      // The worker has ended. Its exit event ends the eval call that waits.
+    }
+  }
+
+  private async callHost(id: number, path: readonly string[], args: unknown): Promise<void> {
+    const signal = this.running?.controller.signal;
+    try {
+      if (!signal) throw new Error("No eval call is running.");
+      const result = await findFunction(this.bindings, path)(args, signal);
+      const json = JSON.stringify(result ?? null) ?? "null";
+      if (!signal.aborted) this.post({ type: "host_reply", id, ok: true, json });
+    } catch (error) {
+      if (!signal?.aborted)
+        this.post({ type: "host_reply", id, ok: false, message: reasonOf(error) });
+    }
+  }
 }
 
 export class CodeRuntime {
-  private readonly sessionId: string;
-  private readonly bindings: ReadonlyMap<string, Binding>;
   private readonly limitSeconds: number;
-  private readonly hostTools;
-  private readonly prelude: string;
-  private session: ReplSession | undefined;
+  private readonly bindings: BindingTree;
+  private worker: EvalWorker | undefined;
+  private queue: Promise<unknown> = Promise.resolve();
+  private disposed = false;
 
-  constructor(options: { sessionId: string; limitSeconds: number; bindings?: readonly Binding[] }) {
-    const bindings = options.bindings ?? [];
-    for (const binding of bindings) {
-      if (!bindingNamePattern.test(binding.name)) {
-        throw new Error(`The binding name ${binding.name} is not a valid identifier.`);
-      }
-    }
-    this.sessionId = `${options.sessionId}:eval`;
+  constructor(options: { limitSeconds: number; bindings?: BindingTree }) {
     this.limitSeconds = options.limitSeconds;
-    this.bindings = new Map(bindings.map((binding) => [binding.name, binding]));
-    this.prelude = preludeFor(bindings);
-    this.hostTools = [
-      tool(
-        async ({ binding, fn, args }) => {
-          const target = this.bindings.get(binding)?.functions[fn];
-          if (!target) throw new Error(`${binding}.${fn} does not exist.`);
-          const result = await target(args as never);
-          return JSON.stringify(result ?? null);
-        },
-        { name: "host_call", description: "Call a host function.", schema: hostCallSchema },
-      ),
-    ];
+    this.bindings = options.bindings ?? {};
+    shapeOf(this.bindings);
   }
 
   /** The `eval` tool for the agent. */
@@ -126,56 +216,36 @@ export class CodeRuntime {
       description:
         "Run JavaScript in an isolated code runtime. Top-level await works. " +
         "Only the value of the last expression, or the value that the code returns, comes back. " +
-        "Variables last for the whole run. The code has no network, files or environment.",
+        "Variables last for the whole run, unless the code runtime stops. " +
+        "The code has no network, files or environment.",
       schema: z.object({ code: z.string().describe("The JavaScript to run.") }),
     },
   );
 
-  async run(code: string): Promise<EvalResult> {
-    const limitMs = this.limitSeconds * 1000;
-    const session = await this.start();
-    let timer: NodeJS.Timeout | undefined;
-    const deadline = new Promise<"deadline">((resolve) => {
-      timer = setTimeout(() => resolve("deadline"), limitMs);
-    });
-    try {
-      const outcome = await Promise.race([session.eval(code, limitMs), deadline]);
-      if (outcome === "deadline") {
-        this.discard();
-        return { kind: "timed_out", limitSeconds: this.limitSeconds };
-      }
-      if (outcome.ok) return { kind: "returned", value: outcome.value };
-      // A loop with no host call is stopped by the interrupt of the session at the same limit.
-      if (/interrupted/i.test(outcome.error?.message ?? "")) {
-        this.discard();
-        return { kind: "timed_out", limitSeconds: this.limitSeconds };
-      }
-      const { name, message } = outcome.error ?? {};
-      return { kind: "threw", message: name && message ? `${name}: ${message}` : (message ?? "") };
-    } finally {
-      clearTimeout(timer);
-    }
+  /** Run code. Calls run one at a time, in call order. The promise never rejects. */
+  run(code: string): Promise<EvalResult> {
+    const result = this.queue.then(() => this.runNow(code));
+    this.queue = result;
+    return result;
   }
 
-  /** End the session. The variables of the run are gone. */
+  /** Stop the code runtime. The variables of the run are gone. */
   dispose(): void {
-    this.discard();
+    this.disposed = true;
+    this.worker?.stop({ kind: "runtime_lost", reason: "the harness shut it down" });
   }
 
-  private discard(): void {
-    ReplSession.deleteSession(this.sessionId);
-    this.session = undefined;
-  }
-
-  private async start(): Promise<ReplSession> {
-    if (this.session) return this.session;
-    const session = ReplSession.getOrCreate(this.sessionId, {
-      tools: this.hostTools,
-      captureConsole: false,
-    });
-    const result = await session.eval(this.prelude, 10_000);
-    if (!result.ok) throw new Error(`The code runtime prelude failed. ${result.error?.message}`);
-    this.session = session;
-    return session;
+  private async runNow(code: string): Promise<EvalResult> {
+    if (this.disposed) return { kind: "runtime_lost", reason: "the harness shut it down" };
+    try {
+      if (!this.worker?.alive) {
+        this.worker = new EvalWorker(this.bindings, this.limitSeconds);
+        await this.worker.ready();
+      }
+      return await this.worker.run(code);
+    } catch (error) {
+      this.worker?.stop({ kind: "runtime_lost", reason: reasonOf(error) });
+      return { kind: "runtime_lost", reason: reasonOf(error) };
+    }
   }
 }

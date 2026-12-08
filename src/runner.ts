@@ -71,10 +71,7 @@ export async function* run(
     const thread = continuing === undefined ? undefined : await threads.findOpen(continuing);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
     yield { type: "run_started", threadId };
-    codeRuntime = new CodeRuntime({
-      sessionId: threadId,
-      limitSeconds: config.limits.evalTimeoutSeconds,
-    });
+    codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
 
     let backend: SandboxBackend | undefined;
     let outcome: RunOutcome = "completed";
@@ -135,7 +132,7 @@ export async function endThread(config: Config, threadId: ThreadId): Promise<voi
     await destroySandbox(config.sandbox, thread.sandboxId);
     await threads.markEnded(threadId);
   } finally {
-    codeRuntime.dispose();
+    codeRuntime?.dispose();
     await pool.end();
   }
 }
