@@ -28,23 +28,32 @@ export const trackThread = (threadId: string, databaseUrl: string): void => {
   threads.set(threadId, databaseUrl);
 };
 
-/** The sandbox ID of a thread, as the database records it. */
-export async function sandboxIdOf(
-  threadId: string,
-  databaseUrl: string = serviceEnv.DATABASE_URL,
-): Promise<string> {
+/** The sandbox ID of a thread as the database records it, or `undefined` before the run bound one. */
+async function findSandboxId(threadId: string, databaseUrl: string): Promise<string | undefined> {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   try {
     const { rows } = await pool.query<{ sandbox_id: string }>(
       "select sandbox_id from thread_sandboxes where thread_id = $1",
       [threadId],
     );
-    if (rows[0] === undefined) throw new Error(`No sandbox is bound to thread ${threadId}`);
-    return rows[0].sandbox_id;
+    return rows[0]?.sandbox_id;
   } finally {
     await pool.end();
   }
 }
+
+/** The sandbox ID of a thread, as the database records it. */
+export async function sandboxIdOf(
+  threadId: string,
+  databaseUrl: string = serviceEnv.DATABASE_URL,
+): Promise<string> {
+  const sandboxId = await findSandboxId(threadId, databaseUrl);
+  if (sandboxId === undefined) throw new Error(`No sandbox is bound to thread ${threadId}`);
+  return sandboxId;
+}
+
+const isSandboxNotFound = (error: unknown): boolean =>
+  error instanceof SandboxException && (error.error.code?.endsWith("SANDBOX_NOT_FOUND") ?? false);
 
 async function connectSandbox(
   threadId: string,
@@ -71,9 +80,7 @@ export async function sandboxIsGone(sandboxId: string): Promise<boolean> {
     await Sandbox.connect({ sandboxId, connectionConfig: sandboxConnection });
     return false;
   } catch (error) {
-    if (error instanceof SandboxException && error.error.code?.endsWith("SANDBOX_NOT_FOUND")) {
-      return true;
-    }
+    if (isSandboxNotFound(error)) return true;
     throw error;
   }
 }
@@ -85,16 +92,57 @@ export async function sandboxExpiryOf(threadId: string): Promise<Date> {
   return new Date(info.expiresAt);
 }
 
-/** Destroy the sandboxes of the threads that this test run started. */
+/**
+ * Destroy the sandboxes of the threads that this test run started. A sandbox that is
+ * already gone, or a thread that never bound one, is fine. Any other error does not stop
+ * the loop, so the later sandboxes are still destroyed. Then the first such error is thrown.
+ */
 export async function destroyTrackedSandboxes(): Promise<void> {
+  const failures: unknown[] = [];
   for (const [threadId, databaseUrl] of threads) {
-    await (
-      await connectSandbox(threadId, databaseUrl).catch(() => undefined)
-    )
-      ?.kill()
-      .catch(() => undefined);
+    try {
+      const sandboxId = await findSandboxId(threadId, databaseUrl);
+      if (sandboxId === undefined) continue;
+      await (await Sandbox.connect({ sandboxId, connectionConfig: sandboxConnection })).kill();
+    } catch (error) {
+      if (!isSandboxNotFound(error)) failures.push(error);
+    }
   }
   threads.clear();
+  if (failures.length > 0) {
+    throw new Error(
+      `Cleanup left ${failures.length} sandbox(es) alive. First error: ${String(failures[0])}`,
+      { cause: failures[0] },
+    );
+  }
+}
+
+/**
+ * Run a test body, then every cleanup step, even when one fails. The error of the body wins,
+ * so a failed cleanup never hides the failed assertion. With a passing body, the first
+ * cleanup error is thrown.
+ */
+export async function withCleanup(
+  body: () => Promise<void>,
+  ...cleanups: Array<() => Promise<void>>
+): Promise<void> {
+  let bodyError: { error: unknown } | undefined;
+  try {
+    await body();
+  } catch (error) {
+    bodyError = { error };
+  }
+  let firstCleanupError: { error: unknown } | undefined;
+  for (const cleanup of cleanups) {
+    try {
+      await cleanup();
+    } catch (error) {
+      firstCleanupError ??= { error };
+      if (bodyError) console.error("Cleanup failed after the test failed:", error);
+    }
+  }
+  const failure = bodyError ?? firstCleanupError;
+  if (failure) throw failure.error;
 }
 
 /** Make an empty database in the Compose Postgres. Return its URL and a function that drops it. */

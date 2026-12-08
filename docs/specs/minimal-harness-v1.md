@@ -192,6 +192,8 @@ A single-tenant, self-hosted command-line harness in TypeScript.
 ### eval, bindings and the tool gateway
 
 - Eval code runs in QuickJS in the harness process, with a limit of 60 seconds of wall-clock time. The limit includes the time that the code waits for a gateway tool.
+- The code runtime is a worker thread of the harness process. The harness ends the thread at the limit, so code that hangs or crashes the VM cannot stop the harness. The thread has no environment variables. If the thread stops for any reason, the eval call gets a tool error that says the variables are lost, and the next call starts a new thread. Eval calls of one run go one at a time.
+- Eval output is cut at 20,000 characters, with a notice. A thrown value of any type, a BigInt, a function or a cyclic object becomes text or a tool error, never a harness error.
 - Variables in the code runtime last for one run only. Durable data belongs in the workspace.
 - The `tools` binding exposes the permitted gateway tools as async functions grouped by server, plus a `describe` function that returns typed signatures on demand.
 - The `sandbox` binding reads and writes files in `/workspace` only. It does not run commands.

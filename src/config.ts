@@ -15,7 +15,11 @@ const fileConfigSchema = z.object({
     yieldSeconds: z.number().int().positive().default(30),
     requestTimeoutSeconds: z.number().int().positive(),
   }),
-  limits: z.object({ maxModelCalls: z.number().int().positive() }),
+  limits: z.object({
+    maxModelCalls: z.number().int().positive(),
+    // A day is far above any sensible limit. setTimeout overflows at about 24.8 days.
+    evalTimeoutSeconds: z.number().positive().max(86_400).default(60),
+  }),
 });
 
 export type FileConfig = z.input<typeof fileConfigSchema>;
@@ -44,7 +48,7 @@ export interface Config {
     readonly domain: string;
     readonly apiKey: string;
   };
-  readonly limits: { readonly maxModelCalls: number };
+  readonly limits: { readonly maxModelCalls: number; readonly evalTimeoutSeconds: number };
 }
 
 export class ConfigError extends Error {}

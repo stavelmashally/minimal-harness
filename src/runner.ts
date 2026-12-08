@@ -4,6 +4,7 @@ import { AIMessage, ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
 import { buildAgent } from "./agent.ts";
 import type { Config } from "./config.ts";
+import { CodeRuntime } from "./code-runtime.ts";
 import { createModel } from "./model.ts";
 import {
   acquireSandbox,
@@ -25,7 +26,13 @@ function* eventsOf(update: unknown): Generator<RunEvent> {
       if (AIMessage.isInstance(message)) {
         if (message.text) yield { type: "text", text: message.text };
         for (const call of message.tool_calls ?? []) {
-          if (call.name === "execute") {
+          if (call.name === "eval") {
+            yield {
+              type: "eval_started",
+              toolCallId: call.id ?? "",
+              code: String(call.args.code),
+            };
+          } else if (call.name === "execute") {
             yield {
               type: "command_started",
               toolCallId: call.id ?? "",
@@ -33,8 +40,12 @@ function* eventsOf(update: unknown): Generator<RunEvent> {
             };
           }
         }
-      } else if (ToolMessage.isInstance(message) && message.name === "execute") {
-        yield { type: "command_output", toolCallId: message.tool_call_id, output: message.text };
+      } else if (ToolMessage.isInstance(message)) {
+        if (message.name === "execute") {
+          yield { type: "command_output", toolCallId: message.tool_call_id, output: message.text };
+        } else if (message.name === "eval") {
+          yield { type: "eval_output", toolCallId: message.tool_call_id, output: message.text };
+        }
       }
     }
   }
@@ -53,12 +64,14 @@ export async function* run(
 ): AsyncGenerator<RunEvent> {
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   const checkpointer = new PostgresSaver(pool);
+  let codeRuntime: CodeRuntime | undefined;
   try {
     await setupSchema(pool, checkpointer);
     const threads = new ThreadStore(pool);
     const thread = continuing === undefined ? undefined : await threads.findOpen(continuing);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
     yield { type: "run_started", threadId };
+    codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
 
     let backend: SandboxBackend | undefined;
     let outcome: RunOutcome = "completed";
@@ -77,6 +90,7 @@ export async function* run(
         backend,
         yieldSeconds: config.sandbox.yieldSeconds,
         checkpointer,
+        codeRuntime,
       });
       const updates = await agent.stream(
         { messages: [{ role: "user", content: input }] },
@@ -101,6 +115,7 @@ export async function* run(
     }
     yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
   } finally {
+    codeRuntime?.dispose();
     await pool.end();
   }
 }

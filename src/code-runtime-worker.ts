@@ -1,0 +1,151 @@
+import { parentPort, workerData } from "node:worker_threads";
+import { ReplSession } from "@langchain/quickjs";
+import { tool } from "langchain";
+import { z } from "zod";
+import type {
+  FromWorker,
+  Shape,
+  ToWorker,
+  WireResult,
+  WorkerInit,
+} from "./code-runtime-protocol.ts";
+
+/**
+ * The worker thread owns the QuickJS session and runs the eval code. The host
+ * ends this thread when the code runs too long, so nothing that the code does
+ * can stop the host.
+ */
+
+const port = parentPort;
+if (!port) throw new Error("code-runtime-worker.ts must run as a worker thread.");
+const send = (message: FromWorker): void => port.postMessage(message);
+const init = workerData as WorkerInit;
+
+const errorText = (error: unknown): string => {
+  const named = error as { name?: unknown; message?: unknown } | null;
+  return typeof named?.message === "string"
+    ? `${named.name ?? "Error"}: ${named.message}`
+    : String(error);
+};
+
+const waiting = new Map<
+  number,
+  { resolve: (json: string) => void; reject: (error: Error) => void }
+>();
+let lastCallId = 0;
+
+/** The one function that the VM can use to reach the host. The prelude hides it from the eval code. */
+const hostCall = tool(
+  ({ path, args }) =>
+    new Promise<string>((resolve, reject) => {
+      let argsJson: string;
+      try {
+        argsJson = JSON.stringify(args ?? null) ?? "null";
+      } catch (error) {
+        return reject(
+          new Error(
+            `The argument of ${path.join(".")} cannot be sent to the host. ${errorText(error)}`,
+          ),
+        );
+      }
+      const id = ++lastCallId;
+      waiting.set(id, { resolve, reject });
+      send({ type: "host_call", id, path, argsJson });
+    }),
+  {
+    name: "host_call",
+    description: "Call a host function.",
+    schema: z.object({ path: z.array(z.string()), args: z.unknown() }),
+  },
+);
+
+/**
+ * Runs once before the eval code. It builds one frozen global per top-level
+ * binding, with every level frozen, and then removes the raw dispatcher.
+ */
+function preludeFor(shape: Shape): string {
+  return `(() => {
+  const host = globalThis.tools.hostCall;
+  delete globalThis.tools;
+  delete globalThis.__sessionId__;
+  const build = (node, path) => {
+    if (node === true) {
+      return Object.freeze(async (args) => JSON.parse(await host({ path, args: args ?? null })));
+    }
+    const object = {};
+    for (const name of Object.keys(node)) {
+      Object.defineProperty(object, name, {
+        value: build(node[name], [...path, name]),
+        enumerable: true,
+      });
+    }
+    return Object.freeze(object);
+  };
+  const shape = ${JSON.stringify(shape)};
+  for (const name of Object.keys(shape)) {
+    Object.defineProperty(globalThis, name, { value: build(shape[name], [name]), enumerable: true });
+  }
+  const quiet = () => undefined;
+  const console = {};
+  for (const method of ["log", "info", "warn", "error", "debug"]) console[method] = quiet;
+  Object.defineProperty(globalThis, "console", { value: Object.freeze(console) });
+})();
+undefined`;
+}
+
+const session = new ReplSession("code-runtime", {
+  tools: [hostCall],
+  captureConsole: false,
+  memoryLimitBytes: init.memoryLimitBytes,
+  maxStackSizeBytes: init.maxStackSizeBytes,
+});
+
+/** A symbol cannot cross the thread boundary, so a top-level symbol becomes its text. */
+const crossable = (value: unknown): unknown =>
+  typeof value === "symbol" ? value.toString() : value;
+
+async function evaluate(code: string): Promise<WireResult> {
+  try {
+    // The host ends this thread at the time limit, so the session needs no limit of its own.
+    const result = await session.eval(code, -1);
+    return result.ok
+      ? { kind: "returned", value: crossable(result.value) }
+      : { kind: "threw", error: crossable(result.error) };
+  } catch (error) {
+    return { kind: "failed", message: errorText(error) };
+  }
+}
+
+async function reportEval(code: string): Promise<void> {
+  const result = await evaluate(code);
+  try {
+    send({ type: "eval_done", result });
+  } catch (error) {
+    send({
+      type: "eval_done",
+      result: {
+        kind: "failed",
+        message: `The result cannot be sent out of the code runtime. ${errorText(error)}`,
+      },
+    });
+  }
+}
+
+port.on("message", (message: ToWorker) => {
+  if (message.type === "eval") {
+    void reportEval(message.code);
+    return;
+  }
+  const call = waiting.get(message.id);
+  waiting.delete(message.id);
+  if (message.ok) call?.resolve(message.json);
+  else call?.reject(new Error(message.message));
+});
+
+try {
+  const prelude = await session.eval(preludeFor(init.shape), -1);
+  if (!prelude.ok) throw new Error(errorText(prelude.error));
+  send({ type: "ready" });
+} catch (error) {
+  send({ type: "start_failed", message: errorText(error) });
+}

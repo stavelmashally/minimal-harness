@@ -14,6 +14,8 @@ export interface CliResult {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   threadId: string | undefined;
+  /** The child was killed because it ran past `timeoutMs`. */
+  timedOut: boolean;
 }
 
 export interface CliOptions {
@@ -24,6 +26,9 @@ export interface CliOptions {
   yieldSeconds?: number | null;
   /** The sandbox lifetime in the configuration. The default is one hour. */
   lifetimeSeconds?: number;
+  evalTimeoutSeconds?: number;
+  /** Kill the process after this many milliseconds, so that a hang fails the test at once. */
+  timeoutMs?: number;
   env?: Record<string, string>;
 }
 
@@ -38,6 +43,7 @@ function writeScriptedConfig(
   maxModelCalls: number,
   yieldSeconds: number | null,
   lifetimeSeconds: number,
+  evalTimeoutSeconds: number,
 ): string {
   const dir = mkdtempSync(join(tmpdir(), "harness-test-"));
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
@@ -48,7 +54,7 @@ function writeScriptedConfig(
 export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
   sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
-  limits: { maxModelCalls: ${maxModelCalls} },
+  limits: { maxModelCalls: ${maxModelCalls}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
 });
 `,
   );
@@ -65,6 +71,7 @@ export function startCli(args: string[], options: CliOptions = {}): RunningCli {
       options.maxModelCalls ?? 200,
       options.yieldSeconds === undefined ? 2 : options.yieldSeconds,
       options.lifetimeSeconds ?? 3600,
+      options.evalTimeoutSeconds ?? 60,
     );
   }
 
@@ -74,12 +81,22 @@ export function startCli(args: string[], options: CliOptions = {}): RunningCli {
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
 
+  let timedOut = false;
+  const killer =
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGKILL");
+        }, options.timeoutMs);
+
   const result = new Promise<CliResult>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (exitCode, signal) => {
+      clearTimeout(killer);
       const threadId = /^thread: (\S+)$/m.exec(stdout)?.[1];
       if (threadId) trackThread(threadId, env.DATABASE_URL ?? serviceEnv.DATABASE_URL);
-      resolve({ stdout, stderr, exitCode, signal, threadId });
+      resolve({ stdout, stderr, exitCode, signal, threadId, timedOut });
     });
   });
   return { child, output: () => stdout, result };
