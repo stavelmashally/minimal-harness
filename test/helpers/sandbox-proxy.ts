@@ -29,7 +29,7 @@ export const commandStatus = (request: SandboxRequest): boolean =>
 
 interface Rule {
   readonly match: (request: SandboxRequest) => boolean;
-  readonly action: "hold" | "fail";
+  readonly action: "hold" | "fail" | { cutAfterEvents: number };
   readonly arrived: () => void;
 }
 
@@ -47,6 +47,12 @@ export interface SandboxProxy {
   hold(match: Rule["match"]): Promise<void>;
   /** Answer the next request that matches with HTTP 500. It resolves when that request arrives. */
   fail(match: Rule["match"]): Promise<void>;
+  /**
+   * Send the next request that matches to OpenSandbox and wait for the whole answer. Then give
+   * the CLI only the first `events` events of the event stream, and end the stream with no
+   * terminal event. The command runs in the sandbox, but the CLI does not see it end.
+   */
+  cut(match: Rule["match"], events: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -78,6 +84,7 @@ export async function startSandboxProxy(): Promise<SandboxProxy> {
       outgoing.end(JSON.stringify({ code: "PROXY_FAULT", message: "The test proxy failed it." }));
       return;
     }
+    const cutAfter = typeof rule?.action === "object" ? rule.action.cutAfterEvents : undefined;
     const forwarded = http.request(
       {
         host: target.hostname,
@@ -86,9 +93,22 @@ export async function startSandboxProxy(): Promise<SandboxProxy> {
         path: incoming.url,
         headers: incoming.headers,
       },
-      (answer) => {
+      async (answer) => {
+        if (cutAfter === undefined) {
+          outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
+          answer.pipe(outgoing);
+          return;
+        }
+        const received: Buffer[] = [];
+        for await (const chunk of answer) received.push(chunk as Buffer);
+        const events = Buffer.concat(received).toString("utf8").split("\n\n").filter(Boolean);
         outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
-        answer.pipe(outgoing);
+        outgoing.end(
+          events
+            .slice(0, cutAfter)
+            .map((event) => `${event}\n\n`)
+            .join(""),
+        );
       },
     );
     forwarded.on("error", () => outgoing.destroy());
@@ -106,6 +126,7 @@ export async function startSandboxProxy(): Promise<SandboxProxy> {
     requests: () => [...seen],
     hold: (match) => add(match, "hold"),
     fail: (match) => add(match, "fail"),
+    cut: (match, events) => add(match, { cutAfterEvents: events }),
     close: () => {
       for (const response of held) response.destroy();
       server.closeAllConnections();
