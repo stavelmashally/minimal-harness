@@ -654,13 +654,16 @@ function cappedFetch(onTooLarge: () => void): typeof globalThis.fetch {
 }
 
 /**
- * The forms of a secret in text: as is, URL-encoded, hex, and base64 at each of the three byte
- * offsets that it can have inside a longer base64 text.
+ * The forms of a secret in text: as is, inside a JSON string (also JSON in JSON), URL-encoded,
+ * hex, and base64 at each of the three byte offsets that it can have inside a longer base64 text.
  */
 const encodingsOf = (secret: string): string[] => {
   const bytes = Buffer.from(secret, "utf8");
+  const inJson = JSON.stringify(secret).slice(1, -1);
   const forms = [
     secret,
+    inJson,
+    JSON.stringify(inJson).slice(1, -1),
     encodeURIComponent(secret),
     bytes.toString("hex"),
     bytes.toString("hex").toUpperCase(),
@@ -681,6 +684,33 @@ const encodingsOf = (secret: string): string[] => {
   return forms;
 };
 
+const SHORT_JSON_ESCAPES: Record<string, string> = {
+  '"': '\\"',
+  "\\": "\\\\",
+  "/": "\\/",
+  "\b": "\\b",
+  "\f": "\\f",
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+};
+
+/**
+ * The source of a pattern for a secret in a JSON string of any encoder. A JSON encoder can write
+ * each character as itself, as `\uXXXX` with hex digits in either case, or as a short escape.
+ * Encoders differ: one escapes `/`, one escapes `<`, one escapes each character that is not ASCII.
+ */
+const inAnyJsonString = (secret: string): string =>
+  Array.from({ length: secret.length }, (_, index) => {
+    const unit = secret.charAt(index);
+    const hex = unit.charCodeAt(0).toString(16).padStart(4, "0");
+    const anyCase = hex.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
+    const forms = [RegExp.escape(unit), `\\\\u${anyCase}`];
+    const short = SHORT_JSON_ESCAPES[unit];
+    if (short !== undefined) forms.push(RegExp.escape(short));
+    return `(?:${forms.join("|")})`;
+  }).join("");
+
 /**
  * One pattern that finds each token, in each of its forms, and each query string of a server
  * URL. It matches at each position, also inside an earlier match, so overlapping secrets are
@@ -691,8 +721,10 @@ function secretPattern(
   env: NodeJS.ProcessEnv,
 ): RegExp | undefined {
   const secrets = new Set<string>();
+  const tokens = new Set<string>();
   for (const server of servers) {
     const token = env[server.tokenEnv];
+    if (token) tokens.add(token);
     if (token) for (const form of encodingsOf(token)) secrets.add(form);
     // A fetch error can print the URL, and its query string can hold a key.
     const { search } = new URL(server.url);
@@ -700,7 +732,11 @@ function secretPattern(
   }
   const sorted = [...secrets].filter((text) => text !== "").sort((a, b) => b.length - a.length);
   if (sorted.length === 0) return undefined;
-  return new RegExp(`(?=(${sorted.map((text) => RegExp.escape(text)).join("|")}))`, "g");
+  const sources = [
+    ...[...tokens].sort((a, b) => b.length - a.length).map(inAnyJsonString),
+    ...sorted.map((text) => RegExp.escape(text)),
+  ];
+  return new RegExp(`(?=(${sources.join("|")}))`, "g");
 }
 
 export const createToolGateway = (options: McpToolGatewayOptions): ToolGateway =>
