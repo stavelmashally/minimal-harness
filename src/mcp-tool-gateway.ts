@@ -33,6 +33,13 @@ const CHECK_TIMEOUT_MS = 2_000;
 /** One response of a tool server, a tool list or a tool result, can have this many bytes. */
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
+/**
+ * At most this many calls run at once, and the others wait. A large result costs the harness
+ * several MB while the gateway reads it, so the bound keeps that memory flat however many
+ * calls eval code starts.
+ */
+const MAX_PARALLEL_CALLS = 16;
+
 const REDACTED = "[redacted]";
 
 /**
@@ -105,6 +112,8 @@ export class McpToolGateway implements ToolGateway {
   private readonly checker = new ArgumentChecker(CHECK_TIMEOUT_MS);
   private readonly secrets: RegExp | undefined;
   private endWriteFailed = false;
+  private running = 0;
+  private readonly waiting: (() => void)[] = [];
 
   constructor(options: McpToolGatewayOptions) {
     this.env = options.env;
@@ -165,19 +174,53 @@ export class McpToolGateway implements ToolGateway {
   ): Promise<JsonValue> {
     const state = this.permittedServer(server);
     this.permittedTool(state, tool);
-    const running = this.callPermitted(
-      state,
-      tool,
-      args ?? {},
-      { ...context, server, tool },
-      signal,
-    );
+    const running = this.takePlace(signal).then(async () => {
+      try {
+        return await this.callPermitted(
+          state,
+          tool,
+          args ?? {},
+          { ...context, server, tool },
+          signal,
+        );
+      } finally {
+        this.leavePlace();
+      }
+    });
     this.inFlight.add(running);
     try {
       return await running;
     } finally {
       this.inFlight.delete(running);
     }
+  }
+
+  /** Wait for one of the `MAX_PARALLEL_CALLS` places. A call stopped while it waits takes none. */
+  private takePlace(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(new GatewayError("aborted", "The call was stopped."));
+    if (this.running < MAX_PARALLEL_CALLS) {
+      this.running++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        this.waiting.splice(this.waiting.indexOf(enter), 1);
+        reject(new GatewayError("aborted", "The call was stopped."));
+      };
+      // The place passes from the call that leaves to this one, so `running` stays the same.
+      const enter = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.waiting.push(enter);
+    });
+  }
+
+  private leavePlace(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.running--;
   }
 
   async close(): Promise<void> {

@@ -215,6 +215,42 @@ describe("the tool gateway", () => {
     }
   });
 
+  test("at most 16 calls run at once, and a call stopped while it waits frees its place", async () => {
+    let active = 0;
+    let most = 0;
+    const counting = await startTestToolServer({
+      token: TOKEN,
+      onToolCall: async () => {
+        most = Math.max(most, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        active--;
+      },
+    });
+    const gateway = gatewayFor(serverConfig({ url: counting.url }));
+    try {
+      const calls = Array.from({ length: 40 }, () =>
+        gateway.call("docs", "echo", { text: "x" }, newContext(), never),
+      );
+      const stopped = gateway.call(
+        "docs",
+        "echo",
+        { text: "x" },
+        newContext(),
+        AbortSignal.timeout(50),
+      );
+      await assert.rejects(stopped, isGatewayError("aborted", /stopped/));
+      assert.deepEqual(await Promise.all(calls), Array(40).fill("echo: x"));
+      assert.equal(most, 16);
+      const again = Array.from({ length: 16 }, () =>
+        gateway.call("docs", "echo", { text: "y" }, newContext(), never),
+      );
+      assert.equal((await Promise.all(again)).length, 16, "no place stayed taken");
+    } finally {
+      await gateway.close();
+      await counting.close();
+    }
+  });
+
   test("the eval time limit stops a call while its arguments are checked", async () => {
     const gateway = gatewayFor(serverConfig());
     try {
