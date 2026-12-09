@@ -91,6 +91,25 @@ describe("follow a background command", () => {
     assert.match(result.stdout, /^[1-9]\d*\n[\s\S]*^0$/m);
   });
 
+  test("with a yield window of 1 second, wait waits half a second", async () => {
+    const result = await runCli(["run", "wait in a short window"], {
+      yieldSeconds: 1,
+      script: [
+        execute("sleep 100"),
+        execute(
+          "s=$EPOCHREALTIME; bgcmd wait {{command_id}}; e=$EPOCHREALTIME; echo waited $(( (${e/./} - ${s/./}) / 1000 )) ms",
+        ),
+        { text: "Done." },
+      ],
+    });
+
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /syntax error/);
+    assert.match(result.stdout, /Command \w+ is still running\./);
+    const waited = Number(/^waited (\d+) ms$/m.exec(result.stdout)?.[1]);
+    assert.ok(waited >= 450 && waited < 1000, `waited ${waited} ms`);
+  });
+
   test("an unknown command ID is an error", async () => {
     const result = await runCli(["run", "wait for nothing"], {
       script: [execute("bgcmd wait abcdef0123456789abcdef0123456789"), { text: "Done." }],

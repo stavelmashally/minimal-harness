@@ -3,14 +3,16 @@
 # It keeps no state. execd holds the status of each command and its log file.
 set -u
 
-WAIT_SECONDS=__WAIT_SECONDS__
-MAX_OUTPUT_BYTES=24000
-HEAD_BYTES=8000
-TAIL_BYTES=16000
+WAIT_MS=__WAIT_MS__
+# The report stays below the cut of execute (24,000 characters), so that the model sees this cut
+# notice, which names the log file of the command.
+MAX_OUTPUT_BYTES=18000
+HEAD_BYTES=6000
+TAIL_BYTES=12000
 LOG_DIR=/tmp/opensandbox-execd
 
 usage() {
-  echo "Usage: bgcmd wait|output|kill <command-id>" >&2
+  echo "Usage: bgcmd wait|output|kill <command-id>, or bgcmd list" >&2
   exit 2
 }
 
@@ -28,18 +30,28 @@ execd() {
 }
 
 field() {
-  grep -o "\"$1\":[^,}]*" <<<"$2" | head -n 1 | cut -d: -f2
+  grep -o "\"$1\":[^,}]*" <<<"$2" | head -n 1 | cut -d: -f2-
 }
 
-# Print the state of the command: "running", or "exited <code>". Return 1 when execd has no such command.
+# The state in a status body of execd: "running", or "exited <code>".
+state_of() {
+  if [ "$(field running "$1")" = true ]; then
+    echo running
+  else
+    echo "exited $(field exit_code "$1")"
+  fi
+}
+
+# Print the state of the command. Return 1 when execd has no such command.
 state() {
   local body
   body=$(execd GET "/command/status/$1") || return 1
-  if [ "$(field running "$body")" = true ]; then
-    echo running
-  else
-    echo "exited $(field exit_code "$body")"
-  fi
+  state_of "$body"
+}
+
+now_ms() {
+  local now=${EPOCHREALTIME/[.,]/}
+  echo $((now / 1000))
 }
 
 show_output() {
@@ -77,9 +89,9 @@ report() {
 }
 
 wait_for() {
-  local id=$1 i
-  for ((i = 0; i < WAIT_SECONDS * 4; i++)); do
-    [ "$(state "$id")" != running ] && break
+  local id=$1 deadline
+  deadline=$(($(now_ms) + WAIT_MS))
+  while [ "$(state "$id")" = running ] && [ "$(now_ms)" -lt "$deadline" ]; do
     sleep 0.25
   done
   report "$id"
@@ -96,6 +108,26 @@ kill_command() {
   report "$id"
 }
 
+# One line for each command that execd still has a log file of, oldest first.
+list_commands() {
+  local log id body command
+  echo "STARTED  ID  STATE  COMMAND"
+  for log in "$LOG_DIR"/*.output; do
+    [ -f "$log" ] || continue
+    id=$(basename "$log" .output)
+    body=$(execd GET "/command/status/$id") || continue
+    command=$(grep -o '"content":"\([^"\\]\|\\.\)*"' <<<"$body" | head -n 1)
+    command=${command#\"content\":\"}
+    command=${command//\\\"/\"}
+    printf '%s  %s  %s  %.80s\n' "$(field started_at "$body" | tr -d '"')" "$id" \
+      "$(state_of "$body")" "${command%\"}"
+  done | sort
+}
+
+[ "${1:-}" = list ] && [ $# -eq 1 ] && {
+  list_commands
+  exit 0
+}
 [ $# -eq 2 ] || usage
 action=$1
 id=$2
