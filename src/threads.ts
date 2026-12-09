@@ -1,6 +1,7 @@
 import type { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
 import { CallRecords } from "./call-records.ts";
+import { IntentRecords } from "./interruption-guard.ts";
 import { UsageError, type ThreadId } from "./types.ts";
 
 export interface ThreadRecord {
@@ -79,6 +80,7 @@ export async function setupSchema(pool: pg.Pool, checkpointer: PostgresSaver): P
     await checkpointer.setup();
     await new ThreadStore(pool).setup();
     await new CallRecords(pool).setup();
+    await new IntentRecords(pool).setup();
   } finally {
     // Closing the connection also drops the lock, so a failed unlock is harmless.
     lock.release(true);

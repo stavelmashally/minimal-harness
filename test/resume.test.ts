@@ -36,6 +36,7 @@ const HANG_LIMIT = { timeoutMs: HANG_LIMIT_MS };
 const execute = (command: string) => ({ toolCalls: [{ name: "execute", args: { command } }] });
 
 const NOTICE = "The workspace is reset.";
+const INTERRUPTED = "The harness stopped while this command ran.";
 
 /** The number of reset notices in the saved conversation of a thread. */
 const noticesIn = (messages: BaseMessage[]): number =>
@@ -224,7 +225,7 @@ describe("resume after a crash during a tool call, with the sandbox lost", () =>
    * the notice is in the conversation once. Anthropic rejects a conversation where a message
    * comes between a tool call and its result.
    */
-  function assertValidConversation(messages: BaseMessage[]): void {
+  function assertValidConversation(messages: BaseMessage[], interruptedCallId: string): void {
     const order = messages.map((message) => message.type).join(",");
     messages.forEach((message, index) => {
       if (!AIMessage.isInstance(message) || !message.tool_calls?.length) return;
@@ -238,6 +239,13 @@ describe("resume after a crash during a tool call, with the sandbox lost", () =>
       assert.deepEqual(resultIds, callIds, order);
     });
     assert.equal(noticesIn(messages), 1, order);
+    const interrupted = messages.filter(
+      (message) =>
+        ToolMessage.isInstance(message) &&
+        message.tool_call_id === interruptedCallId &&
+        message.text.startsWith(INTERRUPTED),
+    );
+    assert.equal(interrupted.length, 1, "the pending call got the interrupted error once");
   }
 
   async function crashDuringTool(scene: KillScene, script: Script, finishedCalls: number) {
@@ -261,7 +269,7 @@ describe("resume after a crash during a tool call, with the sandbox lost", () =>
     return threadId;
   }
 
-  test("one pending tool call gets its result before the notice", async () => {
+  test("one pending tool call gets the interrupted error before the notice", async () => {
     const scene = killScene();
     const script: Script = [longCommand, { text: "Told.", expectInput: NOTICE }];
     const threadId = await crashDuringTool(scene, script, 0);
@@ -274,7 +282,7 @@ describe("resume after a crash during a tool call, with the sandbox lost", () =>
 
     assert.equal(resumed.exitCode, 0, resumed.stderr);
     assert.match(resumed.stdout, /^Told\.$/m);
-    assertValidConversation(await checkpointMessages(threadId));
+    assertValidConversation(await checkpointMessages(threadId), "call_0_0");
   });
 
   test("parallel tool calls, one finished and one pending, get their results before the notice", async () => {
@@ -293,7 +301,7 @@ describe("resume after a crash during a tool call, with the sandbox lost", () =>
 
     assert.equal(resumed.exitCode, 0, resumed.stderr);
     assert.match(resumed.stdout, /^Told\.$/m);
-    assertValidConversation(await checkpointMessages(threadId));
+    assertValidConversation(await checkpointMessages(threadId), "call_0_1");
     assert.equal(await effectCount(threadId, "a.txt"), 0, "the finished call did not run again");
   });
 });
