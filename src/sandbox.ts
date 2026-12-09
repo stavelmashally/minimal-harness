@@ -280,6 +280,7 @@ class OpenSandboxBackend extends BaseSandbox {
     const { commands, files } = this.adapters.execdUntil(stop);
     const leftovers: string[] = [];
     let commandId: string | undefined;
+    let ended = false;
     try {
       let stage = "";
       if (content !== undefined) {
@@ -303,6 +304,7 @@ class OpenSandboxBackend extends BaseSandbox {
       const log = logPathOf(commandId);
       leftovers.push(log);
       const exitCode = await waitForCommand(commands, commandId, stop);
+      ended = true;
       const cap = mode === "read" ? VERDICT_BYTES + WORKSPACE_FILE_LIMIT_BYTES + 1 : VERDICT_BYTES;
       return parseAnswer(await readAtMost(files, log, cap, path), exitCode, path);
     } catch (error) {
@@ -311,7 +313,7 @@ class OpenSandboxBackend extends BaseSandbox {
         throw failed(path, `it took longer than ${FILE_COMMAND_SECONDS} seconds`);
       throw stop.reason;
     } finally {
-      const cleanup = this.cleanUp(stop.aborted ? commandId : undefined, leftovers);
+      const cleanup = this.cleanUp(ended ? undefined : commandId, leftovers);
       if (!stop.aborted) await cleanup;
     }
   }

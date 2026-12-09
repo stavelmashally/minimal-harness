@@ -267,7 +267,7 @@ Telemetry is checked with a local OTLP receiver that collects the spans and metr
 - **Yield window**: a fast command returns a result; a slow command returns a command ID; wait, output and stop operate through execute.
 - **Sandbox lifetime**: a second run on a thread finds the files of the first; a thread whose sandbox was destroyed gets a new sandbox and the reset notice; `end` destroys the sandbox.
 - **Tool gateway**: a permitted tool is called; a tool that is not on the allowlist is refused; incorrect arguments give an error to the eval code; no credential appears in the eval result, the sandbox or the telemetry.
-- **Workspace boundary**: eval code alone cannot read or write outside `/workspace`; a command in the sandbox cannot make a binding call hold more host memory or keep the harness waiting after the call ends.
+- **Workspace boundary**: eval code alone cannot read or write outside `/workspace`; a command in the sandbox cannot make a binding call hold more host memory or make the call wait longer than its limit. The cleanup after a call takes at most 10 seconds.
 - **Limits**: the run stops at the model-call limit; eval code stops at its time limit; a failed model call is tried again.
 - **Telemetry**: one trace for each run with the expected span names and the thread ID; token metrics exist; content is absent by default and present with the flag.
 
