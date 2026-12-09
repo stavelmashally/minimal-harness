@@ -412,6 +412,30 @@ describe("a hostile tool server", () => {
     );
   });
 
+  test("a tool list larger than the response limit is a clear error that names no call", async () => {
+    const big = await startRawToolServer(TOKEN, {
+      huge: {
+        inputSchema: { type: "object", description: "x".repeat(MAX_RESPONSE_BYTES) },
+        answer: { result: text("never") },
+      },
+    });
+    const gateway = gatewayFor(serverConfig({ url: big.url, tools: ["huge"] }));
+    try {
+      await assert.rejects(gateway.call("docs", "huge", {}, newContext(), never), (error) => {
+        isGatewayError(
+          "unavailable",
+          /The tool list of the tool server "docs" is larger than 4 MiB/,
+        )(error);
+        assert.doesNotMatch((error as Error).message, /result of the call/);
+        return true;
+      });
+    } finally {
+      await gateway.close();
+      await big.close();
+    }
+    assert.deepEqual(big.calls, []);
+  });
+
   test("only an error answer of the server is failed, and any other outcome after the send is unknown", async () => {
     const gateway = rawGateway();
     const context = newContext();

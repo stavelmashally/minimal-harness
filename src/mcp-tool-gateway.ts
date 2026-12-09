@@ -436,7 +436,11 @@ export class McpToolGateway implements ToolGateway {
       return { client, tools, tooLarge: () => tooLarge };
     } catch (error) {
       await client.close().catch(() => undefined);
-      throw tooLarge ? this.tooLarge(state) : error;
+      if (!tooLarge) throw error;
+      throw new GatewayError(
+        "unavailable",
+        `The tool list of the tool server "${name}" is larger than ${MAX_RESPONSE_BYTES / 1024 / 1024} MiB, so the gateway cannot use the server.`,
+      );
     }
   }
 
