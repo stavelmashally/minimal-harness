@@ -95,7 +95,9 @@ const NULL_TASK_ID = "00000000-0000-0000-0000-000000000000";
  *
  * A message between a tool call and its result makes the conversation invalid, so the notice
  * waits for the hook before the next model call. The one exception is a run that resumes in its
- * model call: the hook ran before the crash, so the notice goes in now.
+ * model call: the hook ran before the crash, so the notice goes in now. LangGraph applies this
+ * write two times, so the notice has an ID: the second copy replaces the first. The ID comes from
+ * the checkpoint, so a resume that runs again after a kill saves the same notice.
  *
  * The update is saved as an input of the latest checkpoint, not with `updateState`. That makes
  * a new checkpoint, and it routes from a guessed node: after a kill between the save of a
@@ -108,7 +110,15 @@ export async function saveWorkspaceReset(
 ): Promise<void> {
   const { next, config: latest } = await agent.graph.getState(config);
   const write: [string, unknown] = next.includes("model_request")
-    ? ["messages", [new HumanMessage(WORKSPACE_RESET_NOTICE)]]
+    ? [
+        "messages",
+        [
+          new HumanMessage({
+            content: WORKSPACE_RESET_NOTICE,
+            id: `workspace-reset-${latest.configurable?.checkpoint_id}`,
+          }),
+        ],
+      ]
     : ["workspaceReset", true];
   await checkpointer.putWrites(latest, [write], NULL_TASK_ID);
 }

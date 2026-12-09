@@ -159,7 +159,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       if (acquired.kind === "replaced") {
         // A resume has no new user message to carry the notice, so the notice goes into the
         // checkpoint first. The thread is rebound after that: a crash in between makes the
-        // next resume replace the sandbox again and repeat the notice, and a repeat is harmless.
+        // next resume replace the sandbox again and save the same notice again.
         if (intent.kind === "resume") await saveWorkspaceReset(agent, checkpointer, graphConfig);
         await threads.rebind(threadId, backend.id);
       }

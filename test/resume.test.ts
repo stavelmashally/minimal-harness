@@ -35,6 +35,12 @@ const HANG_LIMIT = { timeoutMs: HANG_LIMIT_MS };
 
 const execute = (command: string) => ({ toolCalls: [{ name: "execute", args: { command } }] });
 
+const NOTICE = "The workspace is reset.";
+
+/** The number of reset notices in the saved conversation of a thread. */
+const noticesIn = (messages: BaseMessage[]): number =>
+  messages.filter((message) => message.type === "human" && message.text.includes(NOTICE)).length;
+
 /** Start a run, kill it during its held model call, and return its thread. */
 async function crashDuringHeldCall(
   scene: KillScene,
@@ -138,11 +144,13 @@ describe("resume after a crash during a model call (kill test 1)", () => {
     assert.match(resumed.stdout, /^state: stopped_at_limit$/m);
   });
 
-  test("a sandbox that was lost during the outage is replaced, and the model learns that the workspace is reset", async () => {
+  test("a sandbox that was lost during the outage is replaced, and the model learns that the workspace is reset once per loss", async () => {
     const scene = killScene();
     const script: Script = [
       execute(countEffect("counter.txt")),
-      scene.heldStep({ text: "Told.", expectInput: "workspace is reset" }),
+      scene.heldStep({ text: "Told.", expectInput: NOTICE }),
+      { text: "Again." },
+      { text: "Told again.", expectInput: NOTICE },
     ];
     const threadId = await crashDuringHeldCall(scene, script, 1);
     const lost = await sandboxIdOf(threadId);
@@ -155,6 +163,54 @@ describe("resume after a crash during a model call (kill test 1)", () => {
     assert.match(resumed.stdout, /^Told\.$/m);
     assert.notEqual(await sandboxIdOf(threadId), lost);
     assert.equal(await effectCount(threadId, "counter.txt"), 0, "the workspace is new");
+    assert.equal(noticesIn(await checkpointMessages(threadId)), 1);
+
+    const later = await runCli(["run", "--thread", threadId, "again"], { script, env: scene.env });
+    assert.equal(later.exitCode, 0, later.stderr);
+    assert.equal(
+      noticesIn(await checkpointMessages(threadId)),
+      1,
+      "the sandbox was not lost again",
+    );
+
+    await destroySandboxOf(threadId);
+    const afterSecondLoss = await runCli(["run", "--thread", threadId, "third"], {
+      script,
+      env: scene.env,
+    });
+    assert.equal(afterSecondLoss.exitCode, 0, afterSecondLoss.stderr);
+    assert.equal(noticesIn(await checkpointMessages(threadId)), 2, "one notice for each loss");
+  });
+
+  test("a resume that is killed after it saved the notice, and is run again, leaves one notice", async () => {
+    const scene = killScene();
+    const script: Script = [
+      execute(countEffect("counter.txt")),
+      scene.heldStep({ text: "Told.", expectInput: NOTICE }),
+    ];
+    const threadId = await crashDuringHeldCall(scene, script, 1);
+    const lost = await sandboxIdOf(threadId);
+    await destroySandboxOf(threadId);
+    const killedResume = startCli(["resume", threadId], { script, env: scene.env, ...HANG_LIMIT });
+    await waitUntil(() => scene.calls().length === 3, "the held call of the resume");
+    await crash(killedResume);
+    // The checkpoint is as a kill before the rebind leaves it: the notice is saved, and the
+    // thread is bound to the lost sandbox. The sandbox of the killed resume is left unbound.
+    await destroySandboxOf(threadId);
+    const admin = new pg.Client({ connectionString: serviceEnv.DATABASE_URL });
+    await admin.connect();
+    await admin.query("update thread_sandboxes set sandbox_id = $2 where thread_id = $1", [
+      threadId,
+      lost,
+    ]);
+    await admin.end();
+    scene.release();
+
+    const resumed = await runCli(["resume", threadId], { script, env: scene.env });
+
+    assert.equal(resumed.exitCode, 0, resumed.stderr);
+    assert.match(resumed.stdout, /^Told\.$/m);
+    assert.equal(noticesIn(await checkpointMessages(threadId)), 1);
   });
 });
 
@@ -162,7 +218,6 @@ describe("resume after a crash during a tool call, with the sandbox lost", () =>
   /** A command that marks that it started, then runs until the yield window ends. */
   const longCommand = execute("touch started; sleep 600");
   const YIELD_SECONDS = 10;
-  const NOTICE = "The workspace is reset.";
 
   /**
    * Each tool call of an assistant message has its tool result right after that message, and
@@ -182,10 +237,7 @@ describe("resume after a crash during a tool call, with the sandbox lost", () =>
       const resultIds = results.map((result) => (result as ToolMessage).tool_call_id).toSorted();
       assert.deepEqual(resultIds, callIds, order);
     });
-    const notices = messages.filter(
-      (message) => message.type === "human" && message.text.includes(NOTICE),
-    );
-    assert.equal(notices.length, 1, order);
+    assert.equal(noticesIn(messages), 1, order);
   }
 
   async function crashDuringTool(scene: KillScene, script: Script, finishedCalls: number) {
