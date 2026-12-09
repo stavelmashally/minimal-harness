@@ -187,8 +187,8 @@ describe("a background command survives a crash of the harness (kill test 3)", (
     const resumed = await runCli(["resume", threadId], { script, env: scene.env, yieldSeconds });
 
     assert.equal(resumed.exitCode, 0, resumed.stderr);
-    // The interrupted wait runs again, or the model learns that it was interrupted.
-    assert.match(resumed.stdout, /is still running\.|interrupted/);
+    // The guard does not run the interrupted wait again. The model gets the interrupted error.
+    assert.match(resumed.stdout, /^The harness stopped while this command ran\./m);
     const ended = resumed.stdout.match(
       /Command \w+ has ended with exit code -1\.\nOutput:\nbegin\n/g,
     );
