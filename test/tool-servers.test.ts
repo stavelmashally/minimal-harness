@@ -537,6 +537,7 @@ describe("call records", () => {
 
   test("the record says started before the request goes out, and it stays started after a crash", async () => {
     const arrived: { thread: string; tool: string; state: string }[] = [];
+    let looked = false;
     const watched = await startTestToolServer({
       token: DOCS_TOKEN,
       name: "docs",
@@ -547,6 +548,7 @@ describe("call records", () => {
         );
         for (const row of rows)
           arrived.push({ thread: row.thread_id, tool: row.tool, state: row.state });
+        looked = true;
       },
     });
     try {
@@ -558,8 +560,9 @@ describe("call records", () => {
       });
       let ended: CliResult | undefined;
       void cli.result.then((result) => (ended = result));
+      // Kill only after the server has read the records, so `arrived` is complete.
       await waitFor(
-        () => watched.toolCalls().some((call) => call.tool === "slow"),
+        () => looked,
         () => ended && `The CLI ended before the call arrived.\n${ended.stdout}\n${ended.stderr}`,
       );
       cli.child.kill("SIGKILL");
