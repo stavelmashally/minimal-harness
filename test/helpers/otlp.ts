@@ -18,7 +18,12 @@ interface JsonSpan {
   status?: { code?: number; message?: string };
   attributes?: { key: string; value: AnyValue }[];
   events?: { name: string }[];
+  links?: { traceId: string; spanId: string }[];
+  startTimeUnixNano: Nanos;
+  endTimeUnixNano: Nanos;
 }
+
+type Nanos = string | number | { low: number; high: number };
 
 export interface Span {
   traceId: string;
@@ -31,6 +36,9 @@ export interface Span {
   statusMessage: string | undefined;
   /** The names of the span events. */
   events: string[];
+  links: { traceId: string; spanId: string }[];
+  startNanos: bigint;
+  endNanos: bigint;
   attributes: Record<string, string | number | boolean | string[]>;
 }
 
@@ -46,6 +54,11 @@ export interface Request {
 }
 
 const KINDS: Record<number, Span["kind"]> = { 1: "INTERNAL", 3: "CLIENT" };
+
+const nanosOf = (value: Nanos): bigint =>
+  typeof value === "object"
+    ? (BigInt(value.high >>> 0) << 32n) + BigInt(value.low >>> 0)
+    : BigInt(value);
 
 const valueOf = (value: AnyValue): string | number | boolean | string[] =>
   value.stringValue ??
@@ -120,6 +133,9 @@ export class OtlpReceiver {
               error: span.status?.code === 2,
               statusMessage: span.status?.message || undefined,
               events: (span.events ?? []).map((event) => event.name),
+              links: (span.links ?? []).map(({ traceId, spanId }) => ({ traceId, spanId })),
+              startNanos: nanosOf(span.startTimeUnixNano),
+              endNanos: nanosOf(span.endTimeUnixNano),
               attributes: attributesOf(span.attributes),
             });
           }
