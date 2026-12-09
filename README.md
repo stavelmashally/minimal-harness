@@ -218,7 +218,7 @@ Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: t
 - The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
 - In version 1 a sandbox has open outbound network access.
 - The secrets are random values that `scripts/setup.sh` generates on each machine. No secret is in the repository. Compose does not start without them.
-- The tool gateway cuts each token out of the text that eval code gets, also as base64, hex and URL-encoded text. It cannot find a token that a tool server splits into parts or encodes in another way, so a hostile tool server can still leak its own token to eval code. Give each tool server a token that grants only what that server needs.
+- The tool gateway cuts each token out of the text that eval code gets, also as base64, hex and URL-encoded text and inside a JSON string. It cannot find a token that a tool server splits into parts or encodes in another way, so a hostile tool server can still leak its own token to eval code. Give each tool server a token that grants only what that server needs.
 - The tool gateway answers no request of a tool server (`ping`, `roots/list`, `sampling/createMessage` and others) and opens no stream outside a call, so no message of a tool server can hold the harness thread.
 - The services publish their host ports on `127.0.0.1` only. The sandbox ports use `127.0.0.1` on Docker Desktop. On Linux they use the Docker bridge gateway (`SANDBOX_PUBLISH_HOST`, set by the script). Do not expose these ports to a network.
 

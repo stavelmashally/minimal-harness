@@ -654,13 +654,16 @@ function cappedFetch(onTooLarge: () => void): typeof globalThis.fetch {
 }
 
 /**
- * The forms of a secret in text: as is, URL-encoded, hex, and base64 at each of the three byte
- * offsets that it can have inside a longer base64 text.
+ * The forms of a secret in text: as is, inside a JSON string (also JSON in JSON), URL-encoded,
+ * hex, and base64 at each of the three byte offsets that it can have inside a longer base64 text.
  */
 const encodingsOf = (secret: string): string[] => {
   const bytes = Buffer.from(secret, "utf8");
+  const inJson = JSON.stringify(secret).slice(1, -1);
   const forms = [
     secret,
+    inJson,
+    JSON.stringify(inJson).slice(1, -1),
     encodeURIComponent(secret),
     bytes.toString("hex"),
     bytes.toString("hex").toUpperCase(),

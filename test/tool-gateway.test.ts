@@ -728,6 +728,30 @@ describe("the scrubber", () => {
     }
   });
 
+  test("a token with a backslash or a quote is cut also inside a JSON string", async () => {
+    const mark = randomUUID();
+    const token = `tok\\z"${mark}`;
+    const other = await startTestToolServer({ token });
+    const gateway = gatewayFor(serverConfig({ url: other.url }), token);
+    const inJson = JSON.stringify({ token });
+    try {
+      for (const echo of [token, inJson, JSON.stringify({ inner: inJson })]) {
+        const result = (await gateway.call(
+          "docs",
+          "echo",
+          { text: echo },
+          newContext(),
+          never,
+        )) as string;
+        assert.match(result, /\[redacted\]/, echo);
+        assert.ok(!result.includes(mark), `${echo} -> ${result}`);
+      }
+    } finally {
+      await gateway.close();
+      await other.close();
+    }
+  });
+
   test("a connect error never shows the query string of the server URL", async () => {
     const http = createServer((request, response) => {
       response.writeHead(500);
