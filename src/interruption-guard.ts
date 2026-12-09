@@ -83,8 +83,15 @@ const LISTED_AT_EACH_END = 20;
 const callLine = (call: RecordedCall, index: number): string =>
   `${index + 1}. ${call.server}.${call.tool}: ${STATE_TEXT[call.state]}. Started ${call.startedAt.toISOString()}, ${call.endedAt ? `ended ${call.endedAt.toISOString()}` : "no end recorded"}.`;
 
-/** The interrupted error of an eval call, with the call records of its gateway tool calls. */
-export function interruptedEvalError(calls: readonly RecordedCall[]): string {
+const CALL_RECORDS_NOT_READ =
+  "The harness could not read the records of the gateway tool calls of this code, so it cannot list them. The code possibly made gateway tool calls. Before you call a tool again, examine the external system for the effect of each call that the code makes.";
+
+/**
+ * The interrupted error of an eval call, with the call records of its gateway tool calls.
+ * `undefined` means that the records could not be read.
+ */
+export function interruptedEvalError(calls: readonly RecordedCall[] | undefined): string {
+  if (calls === undefined) return `${INTERRUPTED_EVAL}\n${CALL_RECORDS_NOT_READ}`;
   if (calls.length === 0) return `${INTERRUPTED_EVAL} ${NO_GATEWAY_CALLS}`;
   const counts = new Map<string, number>();
   for (const call of calls) {

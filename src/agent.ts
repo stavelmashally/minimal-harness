@@ -99,7 +99,10 @@ export function buildAgent(options: {
       interruptionGuard(options.intents, {
         execute: () => INTERRUPTED_COMMAND,
         [EVAL_TOOL_NAME]: async ({ threadId, toolCallId }) =>
-          interruptedEvalError(await options.callRecords.ofEvalCall(threadId, toolCallId)),
+          interruptedEvalError(
+            // The model must learn of the interruption also when the records cannot be read.
+            await options.callRecords.ofEvalCall(threadId, toolCallId).catch(() => undefined),
+          ),
       }),
     ],
     systemPrompt: [
