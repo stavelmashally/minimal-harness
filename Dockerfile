@@ -10,4 +10,7 @@ COPY harness.config.ts ./
 COPY src ./src
 COPY examples ./examples
 
+# The CLI needs no root rights. The image has the user `node`.
+USER node
+
 ENTRYPOINT ["node", "src/cli.ts"]

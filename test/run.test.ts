@@ -35,6 +35,17 @@ describe("run", () => {
     assert.equal(await readSandboxFile(result.threadId, "/workspace/hello.txt"), "hello\n");
   });
 
+  test("the example of the README runs without a model key", async () => {
+    const result = await runCli(["run", "make a file"], {
+      env: { HARNESS_CONFIG: new URL("../examples/scripted.config.ts", import.meta.url).pathname },
+    });
+
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.match(result.stdout, /^state: completed$/m);
+    assert.ok(result.threadId, "the CLI prints the thread ID");
+    assert.equal(await readSandboxFile(result.threadId, "/workspace/hello.txt"), "hello\n");
+  });
+
   test("the exit code of a command goes back to the model", async () => {
     const result = await runCli(["run", "fail a command"], {
       script: [

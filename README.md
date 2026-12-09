@@ -4,7 +4,7 @@ Minimal Harness is a single-tenant, self-hosted agent harness. The agent works t
 
 ## Status
 
-The design is complete. The implementation is in progress, and there is no release. The [spec](https://github.com/stavelmashally/minimal-harness/issues/1) lists the tickets and their state.
+Version 1 is implemented: all tickets of the [spec](https://github.com/stavelmashally/minimal-harness/issues/1) are merged. There is no release. The open issues list the known problems.
 
 ## Set up and first run
 
@@ -210,6 +210,8 @@ A scripted model can replace the real model. The script in `examples/hello.scrip
 HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "make a file"
 ```
 
+The image holds a copy of `examples/`. After you change a script or add one, build the image again: `docker compose build harness`. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/scripted-model.ts` has the full schema.
+
 ### Long commands
 
 A command that ends within the yield window returns its output and exit code. The yield window is `sandbox.yieldSeconds` in `harness.config.ts`. It is 30 seconds by default, and the model cannot change it.
@@ -253,13 +255,14 @@ Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: t
 - The tool gateway cuts each token out of the text that eval code gets, also as base64, hex and URL-encoded text and inside a JSON string. It cannot find a token that a tool server splits into parts or encodes in another way, so a hostile tool server can still leak its own token to eval code. Give each tool server a token that grants only what that server needs.
 - The tool gateway answers no request of a tool server (`ping`, `roots/list`, `sampling/createMessage` and others) and opens no stream outside a call, so no message of a tool server can hold the harness thread.
 - The services publish their host ports on `127.0.0.1` only. The sandbox ports (10000 to 24999) use `127.0.0.1` on Docker Desktop. On Linux they use the Docker bridge gateway (`SANDBOX_PUBLISH_HOST`, set by the script). Do not expose these ports to a network.
-- The sandboxes and the OpenSandbox server share the Compose network `sandboxes`, so that the server can call execd. The server listens on the default network only (`opensandbox-api`), so a sandbox cannot connect to the server API on `sandboxes`. Measured from inside a sandbox: on Linux it cannot reach the API at any address, as before. On Docker Desktop it can reach the API through `host.docker.internal:28090`, as before. Then only `/health`, `/version`, `/docs` and `/openapi.json` answer without the API key. Postgres, Jaeger and the harness are not on `sandboxes`. A sandbox can reach the execd of the other sandboxes, as before.
+- The sandboxes and the OpenSandbox server share the Compose network `sandboxes`, so that the server can call execd. The server listens on the default network only (`opensandbox-api`), so a sandbox cannot connect to the server API on `sandboxes`. Measured from inside a sandbox: on Linux it cannot reach the API at any address, as before. On Docker Desktop it can reach the API through `host.docker.internal:28090` and through the IP address of the server on the default network, as before. It can also reach the ports of Postgres and Jaeger there. Without the API key, `/health`, `/version`, `/docs` and `/openapi.json` answer, and the proxy route of the server (`/sandboxes/<id>/proxy/<port>`) answers for a sandbox ID that exists. Postgres, Jaeger and the harness are not on `sandboxes`. A sandbox can reach the execd of the other sandboxes, as before. Issue #34 tracks these.
 
 ### Stop
 
+- Ctrl-C in the terminal stops a run, and so does `docker stop <container>`. A `SIGTERM` or `SIGINT` that another process sends to `docker compose run` stops only the Compose client: the run continues in its container. Find the container with `docker ps` and stop it with `docker stop`.
 - `docker compose down` stops the services. The Postgres data stays in a named volume.
 - `docker compose down --volumes` also deletes the data.
-- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. Remove them with `docker rm -f $(docker ps -aq --filter label=opensandbox.io/id)`. While a sandbox exists, `docker compose down` keeps the network `sandboxes` and says "Resource is still in use".
+- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. To destroy the sandbox of one thread, run `end` on the thread before you stop the services. To remove all sandboxes on the machine, run `docker ps -aq --filter label=opensandbox.io/id | xargs docker rm -f`. This command also removes the sandboxes of another OpenSandbox server on the machine. While a sandbox exists, `docker compose down` keeps the network `sandboxes` and says "Resource is still in use".
 - Sandboxes that a `compose.yaml` older than issue #23 created are on the default bridge network. On Linux, Docker blocks traffic between two bridge networks, so the server cannot reach these sandboxes. Remove them with the command above. The next run of each thread then gets a new sandbox.
 
 ## Develop
@@ -281,7 +284,7 @@ pnpm test
 | `pnpm format:check` | Checks the format. |
 | `pnpm test` | Starts the CLI as a child process against the services of the Compose file, with a scripted model. |
 
-The tests need the Compose services and the secrets in `.env`. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test. A kill test uses `test/helpers/kill.ts` too. It holds a model call open, stops the CLI with `SIGKILL`, and counts model calls and the side effects of commands.
+The tests need the Compose services and the secrets in `.env`. They connect to the fixed host ports of the Compose file (Postgres on 25432, OpenSandbox on 28090), so only one copy of the repository can run its services on a machine at a time. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test. A kill test uses `test/helpers/kill.ts` too. It holds a model call open, stops the CLI with `SIGKILL`, and counts model calls and the side effects of commands.
 
 ## Documents
 
