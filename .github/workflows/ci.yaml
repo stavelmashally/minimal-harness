@@ -37,10 +37,22 @@ jobs:
         run: ./scripts/setup.sh
       - name: Start the services
         run: docker compose up -d --wait
+      - name: Record the Docker events
+        run: >-
+          nohup docker events --filter type=container --filter type=network
+          --filter event=create --filter event=start --filter event=die --filter event=destroy
+          --filter event=connect --filter event=disconnect
+          --format '{{.TimeNano}} {{.Type}} {{.Action}} {{.Actor.Attributes.name}}'
+          > docker-events.txt 2>&1 &
       - run: pnpm test
       - name: Show the service logs
         if: failure()
-        run: docker compose logs --no-color
+        run: docker compose logs --no-color --timestamps
+      - name: Show the containers, their ports and the Docker events
+        if: failure()
+        run: |
+          docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}\t{{.Networks}}'
+          cat docker-events.txt
       - name: Stop the services
         if: always()
         run: docker compose down --volumes
