@@ -4,6 +4,11 @@ import type { CodeRuntime } from "./code-runtime.ts";
 import { MAX_OUTPUT_CHARS } from "./eval-output.ts";
 import { HumanMessage } from "@langchain/core/messages";
 import {
+  INTERRUPTED_COMMAND,
+  interruptionGuard,
+  type IntentRecords,
+} from "./interruption-guard.ts";
+import {
   createMiddleware,
   modelCallLimitMiddleware,
   modelRetryMiddleware,
@@ -60,6 +65,7 @@ export function buildAgent(options: {
   yieldSeconds: number;
   checkpointer: BaseCheckpointSaver;
   codeRuntime: CodeRuntime;
+  intents: IntentRecords;
   limits: Config["limits"];
   toolServers: readonly ToolServerSummary[];
 }) {
@@ -87,6 +93,7 @@ export function buildAgent(options: {
       }),
       modelCallLimitMiddleware({ runLimit: options.limits.maxModelCalls, exitBehavior: "error" }),
       workspaceResetMiddleware,
+      interruptionGuard(options.intents, { execute: () => INTERRUPTED_COMMAND }),
     ],
     systemPrompt: [
       SYSTEM_PROMPT,
@@ -152,6 +159,7 @@ export const buildStateReader = (options: {
   buildAgent({
     ...options,
     backend: undefined as unknown as SandboxBackend,
+    intents: undefined as unknown as IntentRecords,
     yieldSeconds: 0,
     toolServers: [],
   });
