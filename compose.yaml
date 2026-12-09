@@ -4,22 +4,28 @@ configs:
   opensandbox-config:
     content: |
       [server]
-      host = "0.0.0.0"
+      host = "opensandbox-api"
       port = 8090
       api_key = "${OPENSANDBOX_API_KEY:?Run scripts/setup.sh to create .env}"
 
+      # The server reaches execd at the IP of the sandbox on the sandboxes network. The other
+      # path, a host port and the /proxy/44772 hop of execd, can end a command stream with no
+      # terminal event (issue #23).
       [proxy]
-      resolve_internal = false
+      resolve_internal = true
 
       [runtime]
       type = "docker"
       execd_image = "opensandbox/execd:release-1.3.0"
 
+      # The server picks the host ports of each sandbox at random and cannot see which ports are
+      # in use, so Docker refuses a port that another sandbox holds. A large range makes this rare.
+      # The range is below the ephemeral ports of Linux (32768+) and macOS (49152+).
       [docker]
-      network_mode = "bridge"
+      network_mode = "${COMPOSE_PROJECT_NAME}_sandboxes"
       host_ip = "host.docker.internal"
-      port_range_min = 41000
-      port_range_max = 41999
+      port_range_min = 10000
+      port_range_max = 24999
       publish_host = "${SANDBOX_PUBLISH_HOST:-127.0.0.1}"
 
       [ingress]
@@ -46,6 +52,10 @@ services:
     image: opensandbox/server:release-1.3.0
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      default:
+        aliases: [opensandbox-api]
+      sandboxes:
     ports:
       - "127.0.0.1:28090:8090"
     volumes:
@@ -61,7 +71,7 @@ services:
         - CMD
         - python
         - -c
-        - import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/health')
+        - import urllib.request;urllib.request.urlopen('http://opensandbox-api:8090/health')
       interval: 5s
       timeout: 3s
       retries: 20
@@ -116,6 +126,9 @@ services:
       OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
       OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT:-}
+
+networks:
+  sandboxes:
 
 volumes:
   postgres-data:

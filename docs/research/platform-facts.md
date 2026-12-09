@@ -202,19 +202,19 @@ configs:
   opensandbox-config:
     content: |
       [server]
-      host = "0.0.0.0"
+      host = "opensandbox-api"   # an alias on the default network only (issue #23; was 0.0.0.0)
       port = 8090
       api_key = "..."            # or OPENSANDBOX_INSECURE_SERVER=YES; the server needs one of the two
       [proxy]
-      resolve_internal = false   # server is on the Compose network, sandboxes on the default bridge
+      resolve_internal = true    # the server calls execd at the sandbox IP (issue #23; was false)
       [runtime]
       type = "docker"
       execd_image = "opensandbox/execd:release-1.3.0"
       [docker]
-      network_mode = "bridge"
+      network_mode = "${COMPOSE_PROJECT_NAME}_sandboxes"   # shared with the server (issue #23; was "bridge")
       host_ip = "host.docker.internal"   # host part of the endpoint URLs the server returns
-      port_range_min = 41000
-      port_range_max = 41999
+      port_range_min = 10000             # issue #23; was 41000 to 41999
+      port_range_max = 24999
       [ingress]
       mode = "direct"
 services:
@@ -235,8 +235,9 @@ services:
 How the traffic goes:
 
 - The harness calls the server at `opensandbox:8090` on the Compose network.
-- The server creates each sandbox on Docker's default bridge network. It publishes the execd port of each sandbox on the host.
-- The SDK then calls `host.docker.internal:<host port>/proxy/44772` directly. Example endpoint: `host.docker.internal:41228/proxy/44772`.
+- The server creates each sandbox on the Compose network `sandboxes`, which the server also joins. It publishes the execd port of each sandbox on the host too, but the harness does not use that port.
+- The harness uses the server proxy (`useServerProxy: true`). The server calls execd at `<sandbox IP>:44772`.
+- Before issue #23, the sandboxes were on Docker's default bridge network, and the server called `host.docker.internal:<host port>/proxy/44772`. See the next section for why this changed.
 - The upstream example file uses `opensandbox/server:release-1.1.0` and an Aliyun execd image. Use the 1.3.0 Docker Hub images above.
 
 Security note (read source, not tested further):
@@ -244,6 +245,28 @@ Security note (read source, not tested further):
 - By default, the sandbox ports are published on all host interfaces (`publish_host = "0.0.0.0"`).
 - In this setup, execd has no access token. Other machines on the operator's network can maybe call execd.
 - `[docker].publish_host` limits this. Docker Desktop (measured, server in a container): `127.0.0.1` works, and `docker ps` shows `127.0.0.1:<port>->44772/tcp`. A value of `172.17.0.1` fails there with "can't assign requested address". On Linux (GitHub runner, measured): `127.0.0.1` fails, because the server reaches `host.docker.internal` (the bridge gateway) and the port is not on it. The server image documents the bridge gateway for a server in a container. The setup script picks the value.
+
+## OpenSandbox faults in CI (issue #23, measured)
+
+The CI `test` job failed about one time in three with OpenSandbox errors. There are two causes. `scripts/sandbox-stress.ts` reproduces both without the harness: it creates sandboxes, runs one foreground and one background command in each, and keeps 22 alive.
+
+**1. Host-port conflicts at sandbox creation.**
+
+- The server picks each host port at random in `[docker].port_range_min` to `port_range_max`, then probes it with a socket bind (`port_allocator.py`, read source). The server runs in a container, so the probe runs in the network namespace of the server and sees no host port. Measured: the probe says "free" for both ports of a live sandbox.
+- Docker then refuses a port that another sandbox holds (`Bind for 172.17.0.1:41118 failed: port is already allocated`). The server tries 3 times with new ports, then fails the creation with `DOCKER::SANDBOX_START_FAILED` (HTTP 500).
+- With 2 ports for each sandbox in a range of 1000 and up to 25 live sandboxes, a model of random picks predicts 43 conflicts in the 16 failed CI runs; the server logs show 56. A churn of 400 creations with 22 live sandboxes gave 34 conflicts, as the model predicts. 3 conflicts in a row failed 3 creations in 5300 churn cycles.
+- The ephemeral port range (Linux 32768 to 60999) is not the cause: "port is already allocated" is the error of the Docker port table, not of the kernel.
+- Fix: a range of 15,000 ports (10000 to 24999). The chance of a conflict for each attempt falls by 15 times, and of 3 in a row by more than 3000 times.
+
+**2. A command stream that ends with no terminal event.**
+
+- Errors: `Foreground command stream ended without a terminal event` and `OpenSandbox did not return a command ID` (the background form of the same fault).
+- The old path to execd had a second hop inside the sandbox: execd serves `/proxy/44772/...` with a Go `httputil.ReverseProxy` to itself (`components/execd/pkg/web/proxy.go`, read source).
+- Measured in the execd log of each faulted sandbox: `httputil: ReverseProxy read error during body copy: read tcp 127.0.0.1:...->127.0.0.1:44772: use of closed network connection`, then `[Recovery] panic recovered: net/http: abort Handler`. The gin recovery catches the abort, so the response ends as a normal chunked stream. The client gets 200 with only the `init` and `ping` events, or no event.
+- The OpenSandbox server does not cause it. A packet capture shows that the first FIN comes from the sandbox side, after the cut.
+- The command runs on: execd runs every command in a context that is not the context of the request (`runtime/ctrl.go`, read source).
+- Rate with the old path: 13 faults in 3800 churn cycles (7600 streams). With `resolve_internal = true` the server calls execd directly, with no second hop: 0 faults in 1500 cycles, then 0 in 3000 cycles with the final `compose.yaml`. The final range gave 13 port conflicts in 2400 cycles, all recovered by the server, and no failed creation.
+- The sandboxes must not reach the server API on the shared network. The server listens on the alias `opensandbox-api` of the default network only. Measured from inside a sandbox on a GitHub runner, with the old and the new `compose.yaml`: no address of the server answers (refused on `sandboxes`, dropped on the default network, nothing on the bridge gateway). On Docker Desktop, both files let a sandbox reach the API through `host.docker.internal`, and only `/health`, `/version`, `/docs` and `/openapi.json` answer without the key.
 
 ## Conflicts with the spec
 

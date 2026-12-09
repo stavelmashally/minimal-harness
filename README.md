@@ -90,7 +90,7 @@ The model, not the harness, decides if it is safe to run the command again. Some
 
 A call that returned before the crash keeps its saved result, also when it ran in parallel with an interrupted call. A command that went to the background before the crash has a result (its command ID), so it is not interrupted. If the sandbox was also lost, the model gets the interrupted error and then the notice that the workspace is reset. The error tells the model to find a command that may have started with `bgcmd list`.
 
-The harness does not try a failed `execute` call again. Only model calls are tried again.
+The harness does not try a failed `execute` call again. Only model calls are tried again. If OpenSandbox does not return the command ID when a command starts, the state of the command is not known. The model gets a tool error that says that the command possibly started, and that it must look for the command in the sandbox before it starts it again.
 
 #### Eval code that was running at the crash
 
@@ -252,13 +252,15 @@ Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: t
 - The secrets are random values that `scripts/setup.sh` generates on each machine. No secret is in the repository. Compose does not start without them.
 - The tool gateway cuts each token out of the text that eval code gets, also as base64, hex and URL-encoded text and inside a JSON string. It cannot find a token that a tool server splits into parts or encodes in another way, so a hostile tool server can still leak its own token to eval code. Give each tool server a token that grants only what that server needs.
 - The tool gateway answers no request of a tool server (`ping`, `roots/list`, `sampling/createMessage` and others) and opens no stream outside a call, so no message of a tool server can hold the harness thread.
-- The services publish their host ports on `127.0.0.1` only. The sandbox ports use `127.0.0.1` on Docker Desktop. On Linux they use the Docker bridge gateway (`SANDBOX_PUBLISH_HOST`, set by the script). Do not expose these ports to a network.
+- The services publish their host ports on `127.0.0.1` only. The sandbox ports (10000 to 24999) use `127.0.0.1` on Docker Desktop. On Linux they use the Docker bridge gateway (`SANDBOX_PUBLISH_HOST`, set by the script). Do not expose these ports to a network.
+- The sandboxes and the OpenSandbox server share the Compose network `sandboxes`, so that the server can call execd. The server listens on the default network only (`opensandbox-api`), so a sandbox cannot connect to the server API on `sandboxes`. Measured from inside a sandbox: on Linux it cannot reach the API at any address, as before. On Docker Desktop it can reach the API through `host.docker.internal:28090`, as before. Then only `/health`, `/version`, `/docs` and `/openapi.json` answer without the API key. Postgres, Jaeger and the harness are not on `sandboxes`. A sandbox can reach the execd of the other sandboxes, as before.
 
 ### Stop
 
 - `docker compose down` stops the services. The Postgres data stays in a named volume.
 - `docker compose down --volumes` also deletes the data.
-- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. Remove them with `docker rm -f $(docker ps -aq --filter label=opensandbox.io/id)`.
+- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. Remove them with `docker rm -f $(docker ps -aq --filter label=opensandbox.io/id)`. While a sandbox exists, `docker compose down` keeps the network `sandboxes` and says "Resource is still in use".
+- Sandboxes that a `compose.yaml` older than issue #23 created are on the default bridge network. On Linux, Docker blocks traffic between two bridge networks, so the server cannot reach these sandboxes. Remove them with the command above. The next run of each thread then gets a new sandbox.
 
 ## Develop
 
