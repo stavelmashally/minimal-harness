@@ -48,7 +48,7 @@ export class IntentRecords {
 /** The tool error for an interrupted call of one guarded tool. */
 export type InterruptedError = (call: ToolCallKey) => string | Promise<string>;
 
-export const INTERRUPTED_COMMAND = `The harness stopped while this command ran. The harness did not run the command again. The result of the command is not known: the command possibly did not start, or it completed partly or fully, and it can still run in the sandbox. Examine the sandbox, for example its files and processes, before you decide what to do.`;
+export const INTERRUPTED_COMMAND = `The harness stopped while this command ran. The harness did not run the command again. The result of the command is not known: the command possibly did not start, or it completed partly or fully, and it can still run in the sandbox. Examine the sandbox, for example its files and processes, before you decide what to do. If the command may have started, run \`bgcmd list\` to find it by its command line, and then follow it with \`bgcmd wait <id>\`, \`bgcmd output <id>\` or \`bgcmd kill <id>\`.`;
 
 /**
  * The error of a guarded call that was interrupted. Its class name is the `error.type` of the

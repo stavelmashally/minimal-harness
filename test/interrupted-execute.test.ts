@@ -43,6 +43,7 @@ const countThenSleep = (file: string): string => `${countEffect(file)}; sleep 20
 function assertInterrupted(result: ToolMessage): void {
   assert.equal(result.status, "error");
   assert.ok(result.text.startsWith(INTERRUPTED), result.text);
+  assert.ok(result.text.includes("run `bgcmd list` to find it"), result.text);
 }
 
 /** Wait for a request that the proxy holds. A CLI that ends first fails the test. */
