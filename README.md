@@ -53,13 +53,39 @@ If the sandbox is gone, for example after it expired, the harness creates a new 
 
 A thread ID that does not exist, or that has ended, is a usage error with exit code 2. No sandbox is created.
 
+### After a crash
+
+If the harness process stops during a run, for example after `kill -9` or a power loss, the thread keeps its state in Postgres. Continue the run with `resume`:
+
+```sh
+docker compose run --rm harness resume 2e77078e-d386-4cca-beba-57f1eea23720
+```
+
+The run continues from the last completed step. A model call that did not finish is made again. A model call or a command that finished is not done again. The CLI prints only what happens after the resume.
+
+A resumed run is a run like any other. It checks the services, it renews the sandbox, it sends its own trace with the same thread ID, and the limit of model calls counts the interrupted run and its continuation together. If the sandbox was lost while the harness was down, the harness creates a new one and tells the model that the workspace is reset.
+
+A thread is in one of three run states:
+
+| Run state | Meaning | What you can do |
+|---|---|---|
+| `running` | A process that runs `run`, `resume` or `end` holds the thread now. | Wait. A second `run`, `resume` or `end` on the thread is a usage error (exit code 2). |
+| `interrupted` | A process stopped during a run, and nothing holds the thread. | `resume` it, or `end` it to give up the run. `run --thread` is a usage error and points to `resume`. |
+| `idle` | The last run ended. | `run --thread` starts a new run. `resume` prints "Nothing to resume" and exits with 0. |
+
+A run that ended with `failed` or `stopped_at_limit` is `idle`, not `interrupted`. Start a new run on the thread.
+
+The harness does not store the run state. A harness process that works on a thread holds a lock in Postgres, and Postgres drops the lock when the process dies. A thread with no lock holder and with work left in its checkpoint is `interrupted`.
+
+The harness saves the checkpoint of each step before the next step starts. If the process stops before the first checkpoint of a new thread, the harness did not save the prompt, and there is nothing to resume. `resume` and `run --thread` can report that the thread does not exist. Start a new run with no `--thread`. The sandbox that the stopped run created is not destroyed. It expires when its lifetime (`sandbox.lifetimeSeconds`) ends. If `resume` replaces a lost sandbox and the process stops before it binds the new sandbox to the thread, the next `resume` creates a different sandbox. The first new sandbox has no thread, and it also expires when its lifetime ends. The harness does not yet guard a command that was running at the crash. After a resume, that command can run a second time.
+
 ### End a thread
 
 ```sh
 docker compose run --rm harness end 2e77078e-d386-4cca-beba-57f1eea23720
 ```
 
-`end` destroys the sandbox of the thread. You cannot start a run on an ended thread. A second `end` on the same thread succeeds and does nothing.
+`end` destroys the sandbox of the thread. You cannot start a run on an ended thread. A second `end` on the same thread succeeds and does nothing. `end` on an `interrupted` thread gives up its run. `end` on a `running` thread is a usage error.
 
 The exit code of the CLI shows the state:
 
@@ -70,12 +96,14 @@ The exit code of the CLI shows the state:
 | Bad arguments, bad configuration, or a service that is not reachable | 2 |
 | `stopped_at_limit` | 3 |
 
+`resume` on a thread with no interrupted run is not a failed run. It prints `state: idle` and exits with 0, so you can run it again without harm.
+
 Before a run starts, the CLI checks Postgres, OpenSandbox (with `OPENSANDBOX_API_KEY`) and the model key. `end` checks Postgres and OpenSandbox only, because it never calls the model. The CLI prints one error for each problem, with the name of the service and what to do, and it exits with 2. Nothing starts.
 
 ### Limits and errors
 
 - A model call that fails is tried again, with backoff, up to 3 attempts. A fault that is not transient, such as a wrong API key, is not tried again. If all attempts fail, the run has the state `failed`.
-- A run stops at 200 model calls with the state `stopped_at_limit`. One model call counts once, also when it starts several tools. The limit holds for one run: a later run on the same thread starts again at zero, also after a run that stopped at the limit or failed.
+- A run stops at 200 model calls with the state `stopped_at_limit`. One model call counts once, also when it starts several tools. The limit holds for one run: a later run on the same thread starts again at zero, also after a run that stopped at the limit or failed. A resume continues the run that stopped, so it does not start again at zero.
 - A tool error goes back to the model as a tool result, and the run continues. A command is never run a second time.
 - Deep Agents summarizes the conversation when it nears the context window of the model.
 - `limits.maxModelCalls`, `limits.modelAttempts` and `limits.retryBackoffMs` in `harness.config.ts` set these values. The backoff doubles on each attempt. A key in the config file that is not a setting, for example `limits.maxModelCall`, is a configuration error.
@@ -169,7 +197,7 @@ pnpm test
 | `pnpm format:check` | Checks the format. |
 | `pnpm test` | Starts the CLI as a child process against the services of the Compose file, with a scripted model. |
 
-The tests need the Compose services and the secrets in `.env`. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test.
+The tests need the Compose services and the secrets in `.env`. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test. A kill test uses `test/helpers/kill.ts` too. It holds a model call open, stops the CLI with `SIGKILL`, and counts model calls and the side effects of commands.
 
 ## Documents
 

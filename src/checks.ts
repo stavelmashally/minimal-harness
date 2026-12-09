@@ -134,8 +134,11 @@ const modelKey: Check = {
  * The checks of each command. `end` talks to Postgres and OpenSandbox, and never to the
  * model, so a missing model key must not stop an operator from ending a thread.
  */
+const RUN_CHECKS = [postgres, openSandbox, modelKey] as const;
+
 const CHECKS_BY_COMMAND = {
-  run: [postgres, openSandbox, modelKey],
+  run: RUN_CHECKS,
+  resume: RUN_CHECKS,
   end: [postgres, openSandbox],
 } as const satisfies Record<string, readonly Check[]>;
 
