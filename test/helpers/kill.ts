@@ -2,7 +2,8 @@ import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BaseMessage } from "@langchain/core/messages";
+import { ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import assert from "node:assert/strict";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
 import { buildStateReader } from "../../src/agent.ts";
@@ -91,11 +92,16 @@ export async function crash(cli: RunningCli): Promise<CliResult> {
 /**
  * Put a thread back into the state that a kill leaves when it falls after the tool calls of a
  * step saved their results, and before the checkpoint of that step was saved. The latest tool
- * step keeps its results, and the checkpoints after it are deleted.
+ * step keeps its results, and the checkpoints after it are deleted. With `dropResults`, the
+ * results go too: that is the state after a kill when the calls ended and before their results
+ * were saved.
  *
  * The window is a few milliseconds wide, so a test that kills on a marker hits it only by luck.
  */
-export async function rollBackToUnsavedToolStep(threadId: string): Promise<void> {
+export async function rollBackToUnsavedToolStep(
+  threadId: string,
+  { dropResults = false } = {},
+): Promise<void> {
   const client = new pg.Client({ connectionString: serviceEnv.DATABASE_URL });
   await client.connect();
   try {
@@ -112,7 +118,7 @@ export async function rollBackToUnsavedToolStep(threadId: string): Promise<void>
       toolStep,
     ]);
     await client.query(
-      "delete from checkpoint_writes where thread_id = $1 and checkpoint_id > $2",
+      `delete from checkpoint_writes where thread_id = $1 and checkpoint_id ${dropResults ? ">=" : ">"} $2`,
       [threadId, toolStep],
     );
   } finally {
@@ -168,4 +174,47 @@ export async function effectCount(threadId: string, file: string): Promise<numbe
   const path = file.startsWith("/") ? file : `/workspace/${file}`;
   const text = await readSandboxFile(threadId, path).catch(() => "");
   return text.split("\n").filter(Boolean).length;
+}
+
+/** The tool results of a thread, by tool call ID. */
+export async function toolResults(threadId: string): Promise<Map<string, ToolMessage[]>> {
+  const results = new Map<string, ToolMessage[]>();
+  for (const message of await checkpointMessages(threadId)) {
+    if (!ToolMessage.isInstance(message)) continue;
+    results.set(message.tool_call_id, [...(results.get(message.tool_call_id) ?? []), message]);
+  }
+  return results;
+}
+
+/** The one tool result of a call, which must be there exactly once. */
+export function onlyResult(results: Map<string, ToolMessage[]>, toolCallId: string): ToolMessage {
+  const found = results.get(toolCallId) ?? [];
+  assert.equal(found.length, 1, `tool results of ${toolCallId}`);
+  return found[0]!;
+}
+
+/** The thread ID that a running CLI prints first. */
+export async function threadOf(cli: RunningCli): Promise<string> {
+  await waitForOutput(cli, /^thread: \S+$/m);
+  return /^thread: (\S+)$/m.exec(cli.output())![1]!;
+}
+
+/** How many rows a table has for a thread, or for one tool call of it. */
+export async function rowsOf(
+  table: "tool_call_intents" | "gateway_calls",
+  threadId: string,
+  toolCallId?: string,
+): Promise<number> {
+  const client = new pg.Client({ connectionString: serviceEnv.DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ n: number }>(
+      `select count(*)::int as n from ${table}
+       where thread_id = $1 and ($2::text is null or tool_call_id = $2)`,
+      [threadId, toolCallId ?? null],
+    );
+    return rows[0]?.n ?? 0;
+  } finally {
+    await client.end();
+  }
 }

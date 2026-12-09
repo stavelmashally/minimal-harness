@@ -1,10 +1,12 @@
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { createDeepAgent, registerHarnessProfile } from "deepagents";
-import type { CodeRuntime } from "./code-runtime.ts";
+import { EVAL_TOOL_NAME, type CodeRuntime } from "./code-runtime.ts";
 import { MAX_OUTPUT_CHARS } from "./eval-output.ts";
 import { HumanMessage } from "@langchain/core/messages";
+import type { CallRecords } from "./call-records.ts";
 import {
   INTERRUPTED_COMMAND,
+  interruptedEvalError,
   interruptionGuard,
   type IntentRecords,
 } from "./interruption-guard.ts";
@@ -66,6 +68,7 @@ export function buildAgent(options: {
   checkpointer: BaseCheckpointSaver;
   codeRuntime: CodeRuntime;
   intents: IntentRecords;
+  callRecords: CallRecords;
   limits: Config["limits"];
   toolServers: readonly ToolServerSummary[];
 }) {
@@ -93,7 +96,14 @@ export function buildAgent(options: {
       }),
       modelCallLimitMiddleware({ runLimit: options.limits.maxModelCalls, exitBehavior: "error" }),
       workspaceResetMiddleware,
-      interruptionGuard(options.intents, { execute: () => INTERRUPTED_COMMAND }),
+      interruptionGuard(options.intents, {
+        execute: () => INTERRUPTED_COMMAND,
+        [EVAL_TOOL_NAME]: async ({ threadId, toolCallId }) =>
+          interruptedEvalError(
+            // The model must learn of the interruption also when the records cannot be read.
+            await options.callRecords.ofEvalCall(threadId, toolCallId).catch(() => undefined),
+          ),
+      }),
     ],
     systemPrompt: [
       SYSTEM_PROMPT,
@@ -160,6 +170,7 @@ export const buildStateReader = (options: {
     ...options,
     backend: undefined as unknown as SandboxBackend,
     intents: undefined as unknown as IntentRecords,
+    callRecords: undefined as unknown as CallRecords,
     yieldSeconds: 0,
     toolServers: [],
   });

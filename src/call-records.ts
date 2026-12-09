@@ -24,6 +24,15 @@ export interface CallStart {
   readonly tool: string;
 }
 
+/** A call record as the interrupted error of its `eval` call shows it. */
+export interface RecordedCall {
+  readonly server: string;
+  readonly tool: string;
+  readonly state: CallState;
+  readonly startedAt: Date;
+  readonly endedAt: Date | null;
+}
+
 /**
  * One row for each gateway tool call that may have reached its tool server, in a table that
  * the tool gateway owns. A row holds no arguments, no result and no credential. Each row that
@@ -83,6 +92,21 @@ export class CallRecords {
        values ($1, $2, $3, $4, $5, 'started')`,
       [call.callId, call.threadId, call.toolCallId, call.server, call.tool],
     );
+  }
+
+  /** The call records of one `eval` call, in start order. */
+  async ofEvalCall(threadId: string, toolCallId: string): Promise<RecordedCall[]> {
+    const { rows } = await this.pool.query<RecordedCall>(
+      `select server, tool, state, started_at as "startedAt", ended_at as "endedAt"
+       from gateway_calls where thread_id = $1 and tool_call_id = $2
+       order by started_at, call_id`,
+      [threadId, toolCallId],
+    );
+    return rows;
+  }
+
+  async deleteThread(threadId: string): Promise<void> {
+    await this.pool.query("delete from gateway_calls where thread_id = $1", [threadId]);
   }
 
   async end(callId: string, state: CallEnd): Promise<void> {

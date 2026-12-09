@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
-import { ToolMessage } from "@langchain/core/messages";
+import type { ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
 import { runCli, startCli, type RunningCli } from "./helpers/cli.ts";
 import {
-  checkpointMessages,
   countEffect,
   crash,
   effectCount,
   killScene,
+  onlyResult,
+  rowsOf,
   savedToolResults,
-  waitForOutput,
+  threadOf,
+  toolResults,
   waitUntil,
 } from "./helpers/kill.ts";
 import {
@@ -21,7 +23,7 @@ import {
   type SandboxProxy,
   type SandboxRequest,
 } from "./helpers/sandbox-proxy.ts";
-import { createFreshDatabase, destroyTrackedSandboxes, serviceEnv } from "./helpers/services.ts";
+import { createFreshDatabase, destroyTrackedSandboxes } from "./helpers/services.ts";
 import type { Script } from "../src/scripted-model.ts";
 
 after(destroyTrackedSandboxes);
@@ -38,26 +40,10 @@ const step = (...commands: string[]): Script[number] => ({ toolCalls: commands.m
 /** A command that counts its run in `file` and then runs on, so that a kill falls inside it. */
 const countThenSleep = (file: string): string => `${countEffect(file)}; sleep 20`;
 
-/** The tool results of a thread, by tool call ID. */
-async function toolResults(threadId: string): Promise<Map<string, ToolMessage[]>> {
-  const results = new Map<string, ToolMessage[]>();
-  for (const message of await checkpointMessages(threadId)) {
-    if (!ToolMessage.isInstance(message)) continue;
-    results.set(message.tool_call_id, [...(results.get(message.tool_call_id) ?? []), message]);
-  }
-  return results;
-}
-
-/** The one tool result of a call, which must be there exactly once. */
-function onlyResult(results: Map<string, ToolMessage[]>, toolCallId: string): ToolMessage {
-  const found = results.get(toolCallId) ?? [];
-  assert.equal(found.length, 1, `tool results of ${toolCallId}`);
-  return found[0]!;
-}
-
 function assertInterrupted(result: ToolMessage): void {
   assert.equal(result.status, "error");
   assert.ok(result.text.startsWith(INTERRUPTED), result.text);
+  assert.ok(result.text.includes("run `bgcmd list` to find it"), result.text);
 }
 
 /** Wait for a request that the proxy holds. A CLI that ends first fails the test. */
@@ -66,25 +52,6 @@ async function arrival(request: Promise<void>, cli: RunningCli): Promise<void> {
     throw new Error(`The CLI ended first. ${result.stdout}${result.stderr}`);
   });
   await Promise.race([request, ended]);
-}
-
-async function threadOf(cli: RunningCli): Promise<string> {
-  await waitForOutput(cli, /^thread: \S+$/m);
-  return /^thread: (\S+)$/m.exec(cli.output())![1]!;
-}
-
-async function hasIntentRecord(threadId: string, toolCallId: string): Promise<boolean> {
-  const client = new pg.Client({ connectionString: serviceEnv.DATABASE_URL });
-  await client.connect();
-  try {
-    const { rowCount } = await client.query(
-      "select 1 from tool_call_intents where thread_id = $1 and tool_call_id = $2",
-      [threadId, toolCallId],
-    );
-    return rowCount === 1;
-  } finally {
-    await client.end();
-  }
 }
 
 /** Resume a thread with no proxy, and check that the run completed. */
@@ -160,7 +127,7 @@ describe("an execute call that the harness stopped in is not run again (kill tes
       });
       const threadId = await threadOf(cli);
       await arrival(start, cli);
-      assert.ok(await hasIntentRecord(threadId, "call_0_0"));
+      assert.equal(await rowsOf("tool_call_intents", threadId, "call_0_0"), 1);
       await crash(cli);
 
       await resumeToEnd(threadId, script);
