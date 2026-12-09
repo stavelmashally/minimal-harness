@@ -41,7 +41,13 @@ export class ProcessManager {
       workingDirectory: this.workingDirectory,
     });
     const commandId = started.id;
-    if (!commandId) throw new Error("OpenSandbox did not return a command ID.");
+    // The event stream ended before its first event. execd runs the command apart from the
+    // stream, so it can run now, and a second start would run it twice.
+    if (!commandId) {
+      throw new Error(
+        "The command possibly started, but OpenSandbox did not return its command ID, so its state is not known. Look for it in the sandbox (for example with `ps aux`) before you start it again.",
+      );
+    }
     const logPath = logPathOf(commandId);
 
     const deadline = Date.now() + this.yieldSeconds * 1000;
