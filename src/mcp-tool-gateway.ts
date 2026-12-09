@@ -470,8 +470,25 @@ export class McpToolGateway implements ToolGateway {
     return tools;
   }
 
+  /** Cut each secret. Matches that overlap or touch become one `[redacted]`. */
   private scrub(text: string): string {
-    return this.secrets === undefined ? text : text.replace(this.secrets, REDACTED);
+    if (this.secrets === undefined) return text;
+    let out = "";
+    let copied = 0;
+    let start = 0;
+    let end = -1;
+    for (const match of text.matchAll(this.secrets)) {
+      const to = match.index + match[1]!.length;
+      if (match.index <= end) {
+        end = Math.max(end, to);
+        continue;
+      }
+      if (end !== -1) out += text.slice(copied, start) + REDACTED;
+      copied = end === -1 ? 0 : end;
+      start = match.index;
+      end = to;
+    }
+    return end === -1 ? text : out + text.slice(copied, start) + REDACTED + text.slice(end);
   }
 
   private scrubValue(value: JsonValue): JsonValue {
@@ -540,7 +557,8 @@ const encodingsOf = (secret: string): string[] => {
 
 /**
  * One pattern that finds each token, in each of its forms, and each query string of a server
- * URL. The longest text comes first, so a token that holds another token leaves no tail.
+ * URL. It matches at each position, also inside an earlier match, so overlapping secrets are
+ * all found. The longest text comes first, so a match at a position is the longest there.
  */
 function secretPattern(
   servers: readonly ToolServerConfig[],
@@ -556,7 +574,7 @@ function secretPattern(
   }
   const sorted = [...secrets].filter((text) => text !== "").sort((a, b) => b.length - a.length);
   if (sorted.length === 0) return undefined;
-  return new RegExp(sorted.map((text) => RegExp.escape(text)).join("|"), "g");
+  return new RegExp(`(?=(${sorted.map((text) => RegExp.escape(text)).join("|")}))`, "g");
 }
 
 export const createToolGateway = (options: McpToolGatewayOptions): ToolGateway =>

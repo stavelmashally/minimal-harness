@@ -521,6 +521,34 @@ describe("the scrubber", () => {
     }
   });
 
+  test("two tokens that overlap in a text are both cut", async () => {
+    const first = "abcdefghijklmnopqrst";
+    const second = "mnopqrstuvwxyz0123";
+    const gateway = createToolGateway({
+      servers: [
+        serverConfig(),
+        { ...serverConfig(), name: "first", tokenEnv: "FIRST" },
+        { ...serverConfig(), name: "second", tokenEnv: "SECOND" },
+      ],
+      env: { GATEWAY_TEST_TOKEN: TOKEN, FIRST: first, SECOND: second },
+      records: new CallRecords(pool),
+    });
+    try {
+      assert.equal(
+        await gateway.call(
+          "docs",
+          "echo",
+          { text: "<abcdefghijklmnopqrstuvwxyz0123>" },
+          newContext(),
+          never,
+        ),
+        "echo: <[redacted]>",
+      );
+    } finally {
+      await gateway.close();
+    }
+  });
+
   test("base64, hex and URL-encoded forms of a token are cut", async () => {
     const token = `tok/${randomUUID()}+=?`;
     const other = await startTestToolServer({ token });
