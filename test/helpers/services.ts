@@ -168,3 +168,10 @@ export async function createFreshDatabase(): Promise<{ url: string; drop(): Prom
     },
   };
 }
+
+/** Run a command in the sandbox of a thread, after the run ended, and return its output. */
+export async function commandInSandbox(threadId: string, command: string): Promise<string> {
+  const sandbox = await connectSandbox(threadId);
+  const run = await sandbox.commands.run(command);
+  return run.logs.stdout.map((message) => message.text).join("");
+}

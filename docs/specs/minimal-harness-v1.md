@@ -80,7 +80,7 @@ A single-tenant, self-hosted command-line harness in TypeScript.
 40. As an agent, I want only the value that my eval code returns to come back to me, so that intermediate results do not fill my context.
 41. As an agent, I want a clear error when a gateway tool call has incorrect arguments, so that I can correct the code.
 42. As an operator, I want eval code to reach the outside world only through the tool gateway, so that all external calls go through one trusted place.
-43. As an operator, I want eval code limited to the workspace when it reads and writes sandbox files, so that it cannot read other parts of the sandbox.
+43. As an operator, I want eval code limited to the workspace when it reads and writes sandbox files, so that eval code alone cannot read other parts of the sandbox. A command in the same sandbox can already reach every file, so it gains nothing if it defeats this limit.
 44. As an operator, I want to list the permitted tool servers and tools in configuration, so that the agent can call only what I permit.
 45. As an operator, I want the tool gateway to keep the credentials, so that neither the model, the eval code nor the sandbox can see them.
 46. As an operator, I want eval code stopped after 60 seconds, so that an endless loop does not hold the run.
@@ -196,7 +196,7 @@ A single-tenant, self-hosted command-line harness in TypeScript.
 - Eval output is cut at 20,000 characters, with a notice. A thrown value of any type, a BigInt, a function or a cyclic object becomes text or a tool error, never a harness error.
 - Variables in the code runtime last for one run only. Durable data belongs in the workspace.
 - The `tools` binding exposes the permitted gateway tools as async functions grouped by server, plus a `describe` function that returns typed signatures on demand.
-- The `sandbox` binding reads and writes files in `/workspace` only. It does not run commands.
+- The `sandbox` binding refuses a path outside `/workspace` for eval code alone. A command that the model runs in the same sandbox at the same time can defeat the check, and gains nothing by it, because a command can already reach every file of the sandbox. The host is protected in all cases. The binding does not run commands.
 - The system prompt lists the tool server names with one line each. It does not contain tool signatures.
 - The tool gateway validates arguments against the tool schema before each call.
 - The allowlist of servers and tools comes from the configuration file.
@@ -267,7 +267,7 @@ Telemetry is checked with a local OTLP receiver that collects the spans and metr
 - **Yield window**: a fast command returns a result; a slow command returns a command ID; wait, output and stop operate through execute.
 - **Sandbox lifetime**: a second run on a thread finds the files of the first; a thread whose sandbox was destroyed gets a new sandbox and the reset notice; `end` destroys the sandbox.
 - **Tool gateway**: a permitted tool is called; a tool that is not on the allowlist is refused; incorrect arguments give an error to the eval code; no credential appears in the eval result, the sandbox or the telemetry.
-- **Workspace boundary**: eval code cannot read or write outside `/workspace`.
+- **Workspace boundary**: eval code alone cannot read or write outside `/workspace`; a command in the sandbox cannot make a binding call hold more host memory or make the call wait longer than its limit. The cleanup after a call takes at most 10 seconds.
 - **Limits**: the run stops at the model-call limit; eval code stops at its time limit; a failed model call is tried again.
 - **Telemetry**: one trace for each run with the expected span names and the thread ID; token metrics exist; content is absent by default and present with the flag.
 

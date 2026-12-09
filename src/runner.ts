@@ -19,6 +19,7 @@ import {
   type SandboxBackend,
 } from "./sandbox.ts";
 import { busyError, claimThread, RunLock } from "./run-state.ts";
+import { sandboxBinding } from "./sandbox-binding.ts";
 import { startRunTrace } from "./telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
 import type { ToolGateway } from "./tool-gateway.ts";
@@ -168,7 +169,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       backend = acquired.backend;
       codeRuntime = new CodeRuntime({
         limitSeconds: config.limits.evalTimeoutSeconds,
-        bindings: { tools: toolsBinding(gateway) },
+        bindings: { tools: toolsBinding(gateway), ...sandboxBinding(backend) },
       });
       const agent = buildAgent({
         model: createModel(config.model),

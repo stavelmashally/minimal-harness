@@ -145,6 +145,20 @@ toolServers: [
 
 The harness container reaches a tool server on the host at `host.docker.internal`, which the Compose file gives it. A tool server in a Docker network needs the harness service on the same network.
 
+#### The sandbox binding
+
+Eval code has one way to reach files: the `sandbox` global. `await sandbox.readFile({ path })` returns the text of a file, and `await sandbox.writeFile({ path, content })` writes a file, makes its missing parent folders, and returns `{ path, bytes }`. A relative path starts in `/workspace`. A file that eval code writes is there for the next `execute` command, and the other way round. Use it to move a large result to a file and keep it out of the model context. The binding has no function that lists, deletes or runs anything.
+
+Only `/workspace` is reachable. The sandbox decides this on the real path of the file, so `..`, an absolute path, and a symbolic link in any part of the path all count. A path that leads outside, or a write to `/workspace` itself, gives an error and does nothing. A path with a control character (such as a newline) is refused. One file has at most 4 MiB (4,194,304 bytes of UTF-8). A larger write or read gives an error and moves nothing. A file that is not valid UTF-8, a directory, and a missing file give their own errors. Many large calls at the same time can make the code runtime stop for lack of memory, and then the eval call gets a tool error.
+
+What the binding guarantees depends on who attacks it:
+
+- **Eval code alone** cannot make a call reach outside `/workspace`. This holds for any path, link, or `..`.
+- **A command in the sandbox** runs as root, so it can defeat the check in the sandbox while a call runs, for example with a link that it swaps in, another real directory that it renames to `/workspace`, a program that it replaces, or content that it puts in the place of the call's output. It then gets nothing new: a command can already read and write every file of the sandbox. A hard link inside `/workspace` to a file outside is a file of the workspace.
+- **The harness** is protected from both. It reads at most the limit and a short answer from each call, and at most 8 calls of a run move data at the same time; the others wait. A call ends at the eval time limit or after 60 seconds, and then every request of the call to the sandbox ends too. After that, the harness tells execd to stop the command and deletes the files of the call, for at most 10 seconds, and the caller does not wait for this. Nothing that a command does in the sandbox can make a call hold more memory in the harness or wait longer than its limit. At the end of a run, the CLI waits for this cleanup, so a command in the sandbox can keep the CLI running for at most 10 seconds after the run. The one exception is in the sandbox: if execd does not stop the command, the command runs until its own timeout of 75 seconds.
+
+The binding needs `bash` and GNU coreutils in the sandbox image. Without them, a call gives an error that says so.
+
 ### Run without a model key
 
 A scripted model can replace the real model. The script in `examples/hello.script.json` makes one file and ends. Set `HARNESS_CONFIG=examples/scripted.config.ts` in `.env`, or on the command line:

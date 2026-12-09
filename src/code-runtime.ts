@@ -241,7 +241,7 @@ export class CodeRuntime {
         "Run JavaScript in an isolated code runtime. Top-level await works. " +
         "Only the value of the last expression, or the value that the code returns, comes back. " +
         "Variables last for the whole run, unless the code runtime stops. " +
-        "The code has no network, files or environment.",
+        "The code has no network or environment. It reaches files only through the sandbox binding.",
       schema: z.object({ code: z.string().describe("The JavaScript to run.") }),
     },
   );
