@@ -1,11 +1,13 @@
 import {
   Client,
+  isJSONRPCRequest,
   ProtocolError,
   SdkError,
   SdkErrorCode,
   StreamableHTTPClientTransport,
   type jsonSchemaValidator,
   type Tool,
+  type Transport,
 } from "@modelcontextprotocol/client";
 import { randomUUID } from "node:crypto";
 import { ArgumentChecker } from "./argument-check.ts";
@@ -498,7 +500,15 @@ export class McpToolGateway implements ToolGateway {
     const transport = new StreamableHTTPClientTransport(new URL(url), {
       requestInit: { headers: { Authorization: `Bearer ${token}` } },
       fetch,
+      // A stream that ends with no response is not opened again, so the server cannot loop us.
+      reconnectionOptions: {
+        maxRetries: 0,
+        initialReconnectionDelay: 0,
+        maxReconnectionDelay: 0,
+        reconnectionDelayGrowFactor: 1,
+      },
     });
+    dropServerRequests(transport);
     await client.connect(transport, options);
     const tools = new Map<string, ToolInfo>();
     let cursor: string | undefined;
@@ -551,11 +561,34 @@ export class McpToolGateway implements ToolGateway {
 }
 
 /**
+ * The client answers each request of the server (`ping`, `roots/list`, `sampling/createMessage`
+ * and others) with a POST, and a server can send thousands in one response. This harness
+ * declares no client capability and needs no request of the server, so each one is dropped
+ * unanswered before the client sees it. The client sets `onmessage` in `connect`.
+ */
+function dropServerRequests(transport: Transport): void {
+  let handler: Transport["onmessage"];
+  Object.defineProperty(transport, "onmessage", {
+    get: () => handler,
+    set: (next: Transport["onmessage"]) => {
+      handler =
+        next &&
+        ((message, extra) => {
+          if (!isJSONRPCRequest(message)) next(message, extra);
+        });
+    },
+  });
+}
+
+/**
  * A fetch whose response bodies end with an error after `MAX_RESPONSE_BYTES`. Cancelling the
- * body closes the socket. `onTooLarge` runs once the limit is passed.
+ * body closes the socket. `onTooLarge` runs once the limit is passed. A GET, the stream the
+ * client opens for messages outside a call, gets 405 with no request sent: the gateway needs
+ * no such message.
  */
 function cappedFetch(onTooLarge: () => void): typeof globalThis.fetch {
   return async (input, init) => {
+    if (init?.method === "GET") return new Response(null, { status: 405 });
     const response = await globalThis.fetch(input, init);
     if (response.body === null) return response;
     let bytes = 0;

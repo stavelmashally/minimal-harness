@@ -472,6 +472,62 @@ describe("a hostile tool server", () => {
     assert.deepEqual(big.calls, []);
   });
 
+  test("requests of the server inside a call response get no answer and do not hold the harness thread", async () => {
+    const methods = ["ping", "roots/list", "sampling/createMessage", "elicitation/create", "x/y"];
+    const flood = await startRawToolServer(TOKEN, {
+      flood: {
+        before: [
+          { jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "x" } },
+          ...Array.from({ length: 3000 }, (_, i) => ({
+            jsonrpc: "2.0",
+            id: 1000 + i,
+            method: methods[i % methods.length],
+            params: { messages: [], maxTokens: 1, message: "m", requestedSchema: {} },
+          })),
+        ],
+        answer: { result: text("done") },
+      },
+    });
+    const gateway = gatewayFor(serverConfig({ url: flood.url, tools: ["flood"] }));
+    let last = performance.now();
+    let longestGap = 0;
+    const timer = setInterval(() => {
+      const now = performance.now();
+      longestGap = Math.max(longestGap, now - last);
+      last = now;
+    }, 5);
+    try {
+      assert.equal(await gateway.call("docs", "flood", {}, newContext(), never), "done");
+    } finally {
+      clearInterval(timer);
+      await gateway.close();
+      await flood.close();
+    }
+    assert.equal(flood.seen.answers, 0, "no request of the server is answered");
+    assert.ok(longestGap < 500, `the thread was held for ${Math.round(longestGap)} ms`);
+  });
+
+  test("the gateway opens no stream outside a call, so a server cannot flood an idle harness", async () => {
+    const ping = (i: number) => `data: {"jsonrpc":"2.0","id":${i},"method":"ping"}\n\n`;
+    const flood = await startRawToolServer(
+      TOKEN,
+      { ok: { answer: { result: text("ok") } } },
+      { getStream: `retry: 1\n\n${Array.from({ length: 1000 }, (_, i) => ping(i)).join("")}` },
+    );
+    const gateway = gatewayFor(serverConfig({ url: flood.url, tools: ["ok"] }));
+    try {
+      assert.equal(await gateway.call("docs", "ok", {}, newContext(), never), "ok");
+      const before = process.cpuUsage();
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const { user, system } = process.cpuUsage(before);
+      assert.ok(user + system < 300_000, `the idle harness used ${(user + system) / 1000} ms CPU`);
+    } finally {
+      await gateway.close();
+      await flood.close();
+    }
+    assert.deepEqual(flood.seen, { gets: 0, answers: 0 });
+  });
+
   test("only an error answer of the server is failed, and any other outcome after the send is unknown", async () => {
     const gateway = rawGateway();
     const context = newContext();

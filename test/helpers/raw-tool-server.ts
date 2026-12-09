@@ -6,12 +6,21 @@ export interface RawTool {
   readonly outputSchema?: unknown;
   /** The JSON-RPC answer to `tools/call`: a `result` or an `error`. */
   readonly answer: { result: unknown } | { error: { code: number; message: string } };
+  /** Server messages to send before the answer. With them, the answer is an SSE stream. */
+  readonly before?: readonly object[];
+}
+
+export interface RawToolServerOptions {
+  /** The SSE body of a GET. With none, a GET gets 405. */
+  readonly getStream?: string;
 }
 
 export interface RawToolServer {
   readonly url: string;
   /** The names of the tools that got a `tools/call`, in order. */
   readonly calls: string[];
+  /** The GET requests, and the POSTs that answer a server request. */
+  readonly seen: { gets: number; answers: number };
   close(): Promise<void>;
 }
 
@@ -22,13 +31,21 @@ export interface RawToolServer {
 export async function startRawToolServer(
   token: string,
   tools: Readonly<Record<string, RawTool>>,
+  options: RawToolServerOptions = {},
 ): Promise<RawToolServer> {
   const calls: string[] = [];
+  const seen = { gets: 0, answers: 0 };
   const http = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end();
+      return;
+    }
+    if (request.method === "GET") {
+      seen.gets++;
+      if (options.getStream === undefined) response.writeHead(405).end();
+      else response.writeHead(200, { "content-type": "text/event-stream" }).end(options.getStream);
       return;
     }
     const raw = Buffer.concat(chunks).toString("utf8");
@@ -37,7 +54,8 @@ export async function startRawToolServer(
       method?: string;
       params?: { name?: string; protocolVersion?: string };
     };
-    if (message.id === undefined) {
+    if (message.id === undefined || message.method === undefined) {
+      if (message.method === undefined) seen.answers++;
       response.writeHead(202).end();
       return;
     }
@@ -67,7 +85,12 @@ export async function startRawToolServer(
       case "tools/call": {
         const name = String(message.params?.name);
         calls.push(name);
-        return answer(tools[name]!.answer);
+        const { before, answer: body } = tools[name]!;
+        if (before === undefined) return answer(body);
+        const events = [...before, { jsonrpc: "2.0", id: message.id, ...body }];
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+        return;
       }
       default:
         return answer({ result: {} });
@@ -78,6 +101,7 @@ export async function startRawToolServer(
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     calls,
+    seen,
     close: () =>
       new Promise<void>((resolve) => {
         http.close(() => resolve());
