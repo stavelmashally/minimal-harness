@@ -67,7 +67,7 @@ A function of an external tool server that eval code can call through the tool g
 _Avoid_: MCP tool, tool (alone), function
 
 **Intent Record**:
-The durable row that the harness writes before an execute call starts its command. The tool result that the checkpoint saves is the result of the call. A call that has an intent record and no saved result was interrupted, and it does not run again.
+The durable row that the harness writes before an execute call starts its command, or before an eval call starts its code. The tool result that the checkpoint saves is the result of the call. A call that has an intent record and no saved result was interrupted, and it does not run again.
 _Avoid_: Call record, execution log, lock
 
 **Call Record**:

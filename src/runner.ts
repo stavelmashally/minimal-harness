@@ -156,10 +156,11 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     const interrupted = intent.kind === "resume" ? await threads.lastRunSpan(threadId) : undefined;
     yield { type: "run_started", threadId };
     const runTrace = startRunTrace(threadId, interrupted);
+    const callRecords = new CallRecords(pool);
     gateway = createToolGateway({
       servers: config.toolServers,
       env: process.env,
-      records: new CallRecords(pool),
+      records: callRecords,
       trace: runTrace.gatewayCall,
     });
 
@@ -183,6 +184,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         checkpointer,
         codeRuntime,
         intents: new IntentRecords(pool),
+        callRecords,
         limits: config.limits,
         toolServers: gateway.servers(),
       });

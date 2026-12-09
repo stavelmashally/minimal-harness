@@ -92,6 +92,36 @@ A call that returned before the crash keeps its saved result, also when it ran i
 
 The harness does not try a failed `execute` call again. Only model calls are tried again.
 
+#### Eval code that was running at the crash
+
+The harness never runs eval code a second time. An `eval` call gets an intent record before its code starts, in the same way as an `execute` call. On `resume`, an `eval` call that has an intent record and no saved result does not run. The model gets a tool error for the call. The error says that:
+
+- The harness stopped while the call ran or waited to run, and it did not run the code again.
+- The return value of the code is lost. The variables of the code runtime are lost, because the resumed run has a new code runtime.
+- Files that the code wrote with `sandbox.writeFile` can be in the workspace. The harness has no record of them.
+- The code made these gateway tool calls. The list comes from the call records (`gateway_calls`) of that `eval` call, in start order. Each line has the tool server, the tool, the state and the times. `succeeded` shows as "completed", `failed` as "the tool server returned an error", and `started` or `unknown` as "result unknown: the call possibly reached the tool server". A call with no call record did not go out. With no call record at all, the error says "No gateway tool call was started."
+
+An example, for eval code that called three tools and was stopped in the third call:
+
+```text
+The tool gateway recorded 3 gateway tool calls of this code (1 completed, 1 returned an error, 1 result unknown), in start order:
+1. docs.echo: completed. Started 2026-12-09T05:29:59.013Z, ended 2026-12-09T05:29:59.022Z.
+2. docs.fail: the tool server returned an error. Started 2026-12-09T05:29:59.025Z, ended 2026-12-09T05:29:59.031Z.
+3. docs.slow: result unknown: the call possibly reached the tool server. Started 2026-12-09T05:29:59.033Z, no end recorded.
+```
+
+The model does not get:
+
+- The results of the gateway tool calls. The harness does not store them, and the error says that they are lost.
+- The arguments of the calls. The call records hold no arguments, because arguments can hold user data. Calls that ran at the same time can start in a different order than in the code, so for parallel calls to one tool the model cannot tell which arguments went out. The error tells the model to examine the external system before it calls a tool again.
+
+A list of more than 40 calls shows the first 20 and the last 20 calls and the number of hidden calls. The first line gives the number of calls in each state for all calls. So the error stays short also for 1,000 calls.
+
+Some cases give the error although the code did not run, or although it completed:
+
+- The process stopped after the intent record was written and before the code started, for example while the call waited for an earlier `eval` call. No gateway tool call was started.
+- The process stopped after the code ended and before the checkpoint saved its result. All calls show their end, but the return value is lost.
+
 ### End a thread
 
 ```sh
@@ -125,7 +155,7 @@ Before a run starts, the CLI checks Postgres, OpenSandbox (with `OPENSANDBOX_API
 
 `eval` runs JavaScript that the model wrote in an isolated QuickJS runtime. The runtime lives in a worker thread of the harness process, so code that hangs or crashes cannot stop the harness. The CLI prints the code after `js>` and the result on the next lines. Only the value that the code returns goes back to the model, cut at 20,000 characters. A thrown value goes back as a tool error, and the run continues. `console` methods do nothing.
 
-Variables last for one run. The code has no network, no host files, no host process and no environment variables. It reaches external services only through `tools`, see below. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, at most 86400, wall-clock time) is stopped with a tool error. If the code runtime stops for another reason (for example out of memory), the call also gets a tool error. In both cases the variables of the run are lost, and the next `eval` call starts a new code runtime. Calls run one at a time.
+Variables last for one run. After a crash, the resumed run has a new code runtime with no variables. The code has no network, no host files, no host process and no environment variables. It reaches external services only through `tools`, see below. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, at most 86400, wall-clock time) is stopped with a tool error. If the code runtime stops for another reason (for example out of memory), the call also gets a tool error. In both cases the variables of the run are lost, and the next `eval` call starts a new code runtime. Calls run one at a time.
 
 ### Tool servers
 
@@ -154,7 +184,7 @@ toolServers: [
 - `tools.describe` shows a schema that is too large (more than 10,000 schema nodes after `$ref` expansion, or a type longer than 20,000 characters) as `unknown`. The gateway still checks the arguments against the full schema.
 - At most 16 gateway calls run at once. The others wait, and the eval time limit also stops a call that waits. A result costs the harness several MB of memory while the gateway reads it, so the bound keeps the memory of many parallel calls flat.
 - One eval call can make 1000 calls in total, over `tools` and the `sandbox` binding. The next call fails with an error. The limit is `MAX_HOST_CALLS_PER_EVAL` in `src/code-runtime-protocol.ts`.
-- Each call that may reach the tool server has one row in the Postgres table `gateway_calls`: `call_id`, `thread_id`, `tool_call_id` (the `eval` call that made it), `server`, `tool`, `started_at`, `ended_at` and `state`. The row is written as `started` before the request goes out. Then the state becomes `succeeded` (the tool server answered with a result), `failed` (the tool server answered with an error: a JSON-RPC error or a result with `isError: true`), or `unknown` (any other end after the request went out: the eval time limit, `timeoutSeconds`, a lost connection, a malformed result or a response over 4 MiB). An HTTP error status (for example 500) also gives `unknown`, even when its body holds a JSON-RPC error. A row that is `started` or `unknown` is a call that may have reached the tool server and had an effect. No row means that the call did not go out (not permitted, bad arguments, server down). The opposite is not always true: a call that the eval time limit stops just before the send can have an `unknown` row and no request. The row holds no argument, result or credential.
+- Each call that may reach the tool server has one row in the Postgres table `gateway_calls`: `call_id`, `thread_id`, `tool_call_id` (the `eval` call that made it), `server`, `tool`, `started_at`, `ended_at` and `state`. The row is written as `started` before the request goes out. Then the state becomes `succeeded` (the tool server answered with a result), `failed` (the tool server answered with an error: a JSON-RPC error or a result with `isError: true`), or `unknown` (any other end after the request went out: the eval time limit, `timeoutSeconds`, a lost connection, a malformed result or a response over 4 MiB). An HTTP error status (for example 500) also gives `unknown`, even when its body holds a JSON-RPC error. A row that is `started` or `unknown` is a call that may have reached the tool server and had an effect. No row means that the call did not go out (not permitted, bad arguments, server down). The opposite is not always true: a call that the eval time limit stops just before the send can have an `unknown` row and no request. The row holds no argument, result or credential. After a crash, the interrupted error of the `eval` call lists these rows (see "Eval code that was running at the crash").
 
 The harness container reaches a tool server on the host at `host.docker.internal`, which the Compose file gives it. A tool server in a Docker network needs the harness service on the same network.
 
@@ -196,7 +226,7 @@ The harness sends one OpenTelemetry trace for each run. The trace has a span for
 
 Each gateway tool call has its own `execute_tool <tool>` span, as a child of the span of the `eval` call that made it. This gives an audit record of all external actions in the trace of the run. A gateway span is of kind `CLIENT`, and it has `gen_ai.tool.type` `extension`, `mcp.method.name` `tools/call`, the tool server name as `minimal_harness.tool_server.name`, and, for a call that has a call record, `minimal_harness.gateway.call_id` and `minimal_harness.gateway.call_state` (`succeeded`, `failed` or `unknown`). Use the call ID to find the row in `gateway_calls`. A call that the gateway refused (not permitted, bad arguments, server down) has a span with `error.type` set to the kind of the error (for example `not_permitted` or `tool_error`) and no call ID. A gateway span ends when the call ends, also when the eval time limit stopped the call after the `eval` span ended. Calls of the `sandbox` binding get no span: they do not leave the sandbox of the thread, and up to 1,000 of them in one eval call would hide the external actions.
 
-A resumed run has its own trace. Its `invoke_agent` span has a span link to the `invoke_agent` span of the run that it continues. Each run writes the IDs of its run span to the Postgres table `run_spans` when it starts, so a resume after several crashes links to the run just before it. The spans of a run go out every half second. After `kill -9`, the backend has the spans that ended before the last half second of the killed run. The `invoke_agent` span of the killed run, and the spans that were open at the kill, are lost, so Jaeger shows the trace of the killed run with a missing parent span. The trace of the resumed run shows the link, and an `execute` call that was running at the crash is an `execute_tool` span with the status "error" and `error.type` `ToolCallInterrupted`.
+A resumed run has its own trace. Its `invoke_agent` span has a span link to the `invoke_agent` span of the run that it continues. Each run writes the IDs of its run span to the Postgres table `run_spans` when it starts, so a resume after several crashes links to the run just before it. The spans of a run go out every half second. After `kill -9`, the backend has the spans that ended before the last half second of the killed run. The `invoke_agent` span of the killed run, and the spans that were open at the kill, are lost, so Jaeger shows the trace of the killed run with a missing parent span. The trace of the resumed run shows the link, and an `execute` or `eval` call that was running at the crash is an `execute_tool` span with the status "error" and `error.type` `ToolCallInterrupted`.
 
 In Docker Compose the harness sends traces to Jaeger. Open it at <http://localhost:26686> and choose the service `minimal-harness`. Jaeger takes traces only, so metrics are off by default.
 

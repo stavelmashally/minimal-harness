@@ -202,13 +202,23 @@ describe("telemetry of eval and gateway tools", () => {
     });
   }
 
-  test("a resumed run links to the interrupted run, and the interrupted call is an error span", async () => {
+  test("a resumed run links to the interrupted run, and each interrupted call is an error span", async () => {
     const scene = killScene();
     const script: Script = [
-      { toolCalls: [{ name: "execute", args: { command: "sleep 60" } }] },
+      {
+        toolCalls: [
+          { name: "execute", args: { command: "sleep 60" } },
+          evalCall(`await tools.docs.slow({ ms: 60000 })`),
+        ],
+      },
       scene.heldStep({ text: "Done." }),
     ];
-    const options = { script, yieldSeconds: 30, env: { ...scene.env, ...env() } };
+    const options = {
+      script,
+      yieldSeconds: 30,
+      toolServers: toolServers(),
+      env: { ...scene.env, ...env() },
+    };
 
     const first = startCli(["run", "work"], options);
     await waitForOutput(first, /^\$ sleep 60$/m);
@@ -240,6 +250,14 @@ describe("telemetry of eval and gateway tools", () => {
     assert.equal(interrupted.attributes["error.type"], "ToolCallInterrupted");
     assert.equal(interrupted.attributes["gen_ai.tool.call.id"], "call_0_0");
     assert.equal(interrupted.statusMessage, undefined);
+    const [interruptedEval] = receiver.spans.filter(named("execute_tool eval"));
+    assert.ok(interruptedEval);
+    assert.equal(interruptedEval.traceId, interrupted.traceId);
+    assert.equal(interruptedEval.error, true);
+    assert.equal(interruptedEval.attributes["error.type"], "ToolCallInterrupted");
+    assert.equal(interruptedEval.attributes["gen_ai.tool.call.id"], "call_0_1");
+    assert.equal(interruptedEval.statusMessage, undefined);
+    for (const key of CONTENT_KEYS) assert.equal(interruptedEval.attributes[key], undefined, key);
 
     // Each resume links to the run before it, not to the first run.
     assert.deepEqual(roots[0]?.links, [
