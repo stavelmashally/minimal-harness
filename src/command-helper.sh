@@ -12,7 +12,7 @@ TAIL_BYTES=12000
 LOG_DIR=/tmp/opensandbox-execd
 
 usage() {
-  echo "Usage: bgcmd wait|output|kill <command-id>" >&2
+  echo "Usage: bgcmd wait|output|kill <command-id>, or bgcmd list" >&2
   exit 2
 }
 
@@ -108,6 +108,26 @@ kill_command() {
   report "$id"
 }
 
+# One line for each command that execd still has a log file of, oldest first.
+list_commands() {
+  local log id body command
+  echo "STARTED  ID  STATE  COMMAND"
+  for log in "$LOG_DIR"/*.output; do
+    [ -f "$log" ] || continue
+    id=$(basename "$log" .output)
+    body=$(execd GET "/command/status/$id") || continue
+    command=$(grep -o '"content":"\([^"\\]\|\\.\)*"' <<<"$body" | head -n 1)
+    command=${command#\"content\":\"}
+    command=${command//\\\"/\"}
+    printf '%s  %s  %s  %.80s\n' "$(field started_at "$body" | tr -d '"')" "$id" \
+      "$(state_of "$body")" "${command%\"}"
+  done | sort
+}
+
+[ "${1:-}" = list ] && [ $# -eq 1 ] && {
+  list_commands
+  exit 0
+}
 [ $# -eq 2 ] || usage
 action=$1
 id=$2
