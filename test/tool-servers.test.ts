@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import { runCli, startCli, type CliOptions, type CliResult } from "./helpers/cli.ts";
+import { crash, killScene } from "./helpers/kill.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";
 import { OtlpReceiver } from "./helpers/otlp.ts";
 import { startRawToolServer } from "./helpers/raw-tool-server.ts";
@@ -580,6 +581,29 @@ describe("call records", () => {
     } finally {
       await watched.close();
     }
+  });
+});
+
+describe("a resumed run", () => {
+  test("calls a gateway tool after a crash in a model call", async () => {
+    const scene = killScene();
+    const script = [
+      scene.heldStep(evalStep(`await tools.docs.echo({ text: "after resume" })`)),
+      { text: "Done." },
+    ];
+    const options = { toolServers: toolServers(), env: { ...tokens, ...scene.env }, script };
+    const cli = startCli(["run", "use a tool"], options);
+    await scene.waitForCall(0);
+    const killed = await crash(cli);
+    scene.release();
+
+    const resumed = await runCli(["resume", killed.threadId!], options);
+    assertCompleted(resumed);
+    assert.match(resumed.stdout, /^echo: after resume$/m);
+    assert.deepEqual(
+      (await callsOf(killed.threadId!)).map((row) => [row.tool, row.state]),
+      [["echo", "succeeded"]],
+    );
   });
 });
 
