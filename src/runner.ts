@@ -10,6 +10,7 @@ import {
 import type { Config } from "./config.ts";
 import { CallRecords } from "./call-records.ts";
 import { CodeRuntime } from "./code-runtime.ts";
+import { IntentRecords } from "./interruption-guard.ts";
 import { createToolGateway } from "./mcp-tool-gateway.ts";
 import { createModel } from "./model.ts";
 import {
@@ -177,6 +178,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         yieldSeconds: config.sandbox.yieldSeconds,
         checkpointer,
         codeRuntime,
+        intents: new IntentRecords(pool),
         limits: config.limits,
         toolServers: gateway.servers(),
       });

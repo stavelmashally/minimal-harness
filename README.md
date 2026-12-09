@@ -77,7 +77,20 @@ A run that ended with `failed` or `stopped_at_limit` is `idle`, not `interrupted
 
 The harness does not store the run state. A harness process that works on a thread holds a lock in Postgres, and Postgres drops the lock when the process dies. A thread with no lock holder and with work left in its checkpoint is `interrupted`.
 
-The harness saves the checkpoint of each step before the next step starts. If the process stops before the first checkpoint of a new thread, the harness did not save the prompt, and there is nothing to resume. `resume` and `run --thread` can report that the thread does not exist. Start a new run with no `--thread`. The sandbox that the stopped run created is not destroyed. It expires when its lifetime (`sandbox.lifetimeSeconds`) ends. If `resume` replaces a lost sandbox and the process stops before it binds the new sandbox to the thread, the next `resume` creates a different sandbox. The first new sandbox has no thread, and it also expires when its lifetime ends. The harness does not yet guard a command that was running at the crash. After a resume, that command can run a second time.
+The harness saves the checkpoint of each step before the next step starts. If the process stops before the first checkpoint of a new thread, the harness did not save the prompt, and there is nothing to resume. `resume` and `run --thread` can report that the thread does not exist. Start a new run with no `--thread`. The sandbox that the stopped run created is not destroyed. It expires when its lifetime (`sandbox.lifetimeSeconds`) ends. If `resume` replaces a lost sandbox and the process stops before it binds the new sandbox to the thread, the next `resume` creates a different sandbox. The first new sandbox has no thread, and it also expires when its lifetime ends.
+
+#### A command that was running at the crash
+
+The harness never runs a command a second time. Before each `execute` call starts its command, the harness writes an intent record to Postgres (table `tool_call_intents`). The tool result that the checkpoint saves when the call returns is the result record. On `resume`, LangGraph runs again each call that has no saved result. If that call has an intent record, the harness does not run the command. The model gets a tool error for the call. The error says that the harness stopped while the command ran, that the command did not run again, and that its result is not known: the command possibly did not start, completed partly or fully, or still runs in the sandbox. It tells the model to examine the sandbox before it decides what to do. The `resume` command prints the error.
+
+The model, not the harness, decides if it is safe to run the command again. Some cases give the error although the command did not run, or although it completed:
+
+- The process stopped after it wrote the intent record and before the command started. The command did not run.
+- The process stopped after the command ended and before the checkpoint saved its result. The command completed, but its output is lost.
+
+A call that returned before the crash keeps its saved result, also when it ran in parallel with an interrupted call. A command that went to the background before the crash has a result (its command ID), so it is not interrupted. If the sandbox was also lost, the model gets the interrupted error and then the notice that the workspace is reset. The harness does not yet guard eval code that was running at the crash. After a resume, that code can run a second time.
+
+The harness does not try a failed `execute` call again. Only model calls are tried again.
 
 ### End a thread
 

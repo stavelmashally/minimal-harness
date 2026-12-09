@@ -66,6 +66,10 @@ _Avoid_: Proxy, MCP client, tool router
 A function of an external tool server that eval code can call through the tool gateway. The model does not see it as an agent tool.
 _Avoid_: MCP tool, tool (alone), function
 
+**Intent Record**:
+The durable row that the harness writes before an execute call starts its command. The tool result that the checkpoint saves is the result of the call. A call that has an intent record and no saved result was interrupted, and it does not run again.
+_Avoid_: Call record, execution log, lock
+
 **Call Record**:
 The durable row that the tool gateway writes for each gateway tool call that may reach its tool server, before the request goes out. Its state is `started`, `succeeded` (the tool server answered with a result), `failed` (the tool server answered with an error), or `unknown` (any other end after the request went out). A call record that is `started` or `unknown` is a call that may have reached the tool server and had an effect. A call with no call record did not go out.
 _Avoid_: Call log, audit row, intent record
