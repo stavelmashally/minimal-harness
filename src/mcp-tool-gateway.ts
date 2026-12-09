@@ -21,6 +21,7 @@ import {
   type ToolGateway,
   type ToolServerSummary,
 } from "./tool-gateway.ts";
+import { noGatewayTracer, type GatewayCallSpan, type GatewayTracer } from "./telemetry.ts";
 import { signatureOf } from "./tool-signature.ts";
 
 /** Connect and list the tools within this time. A tool server that is down must not hold up eval code. */
@@ -84,6 +85,8 @@ export interface McpToolGatewayOptions {
   /** The environment that holds the tokens. Only the gateway reads it. */
   readonly env: NodeJS.ProcessEnv;
   readonly records: CallRecords;
+  /** Makes a span for each call. The default makes none. */
+  readonly trace?: GatewayTracer;
 }
 
 const causeText = (error: unknown): string => {
@@ -113,6 +116,7 @@ export class McpToolGateway implements ToolGateway {
   private readonly byName = new Map<string, ServerState>();
   private readonly env: NodeJS.ProcessEnv;
   private readonly records: CallRecords;
+  private readonly trace: GatewayTracer;
   private readonly inFlight = new Set<Promise<unknown>>();
   private readonly checker = new ArgumentChecker(CHECK_TIMEOUT_MS);
   private readonly secrets: RegExp | undefined;
@@ -123,6 +127,7 @@ export class McpToolGateway implements ToolGateway {
   constructor(options: McpToolGatewayOptions) {
     this.env = options.env;
     this.records = options.records;
+    this.trace = options.trace ?? noGatewayTracer;
     this.secrets = secretPattern(options.servers, options.env);
     for (const config of options.servers) {
       if (config.tools.length === 0) continue;
@@ -177,26 +182,52 @@ export class McpToolGateway implements ToolGateway {
     context: CallContext,
     signal: AbortSignal,
   ): Promise<JsonValue> {
-    const state = this.permittedServer(server);
-    this.permittedTool(state, tool);
-    const running = this.takePlace(signal).then(async () => {
-      try {
-        return await this.callPermitted(
-          state,
-          tool,
-          args ?? {},
-          { ...context, server, tool },
-          signal,
+    const span = this.trace({ toolCallId: context.toolCallId, server, tool }, () =>
+      this.scrub(JSON.stringify(args ?? {})),
+    );
+    // The span ends inside the tracked promise, so `close` also waits for it.
+    const running = this.callChecked(server, tool, args ?? {}, context, signal, span).then(
+      (result) => {
+        span.succeeded(() => this.scrub(JSON.stringify(result)));
+        return result;
+      },
+      (error: unknown) => {
+        span.failed(error instanceof GatewayError ? error.kind : "_OTHER", () =>
+          this.scrub(causeText(error)),
         );
-      } finally {
-        this.leavePlace();
-      }
-    });
+        throw error;
+      },
+    );
     this.inFlight.add(running);
     try {
       return await running;
     } finally {
       this.inFlight.delete(running);
+    }
+  }
+
+  private async callChecked(
+    server: string,
+    tool: string,
+    args: unknown,
+    context: CallContext,
+    signal: AbortSignal,
+    span: GatewayCallSpan,
+  ): Promise<JsonValue> {
+    const state = this.permittedServer(server);
+    this.permittedTool(state, tool);
+    await this.takePlace(signal);
+    try {
+      return await this.callPermitted(
+        state,
+        tool,
+        args,
+        { ...context, server, tool },
+        signal,
+        span,
+      );
+    } finally {
+      this.leavePlace();
     }
   }
 
@@ -277,6 +308,7 @@ export class McpToolGateway implements ToolGateway {
     args: unknown,
     call: { threadId: string; toolCallId: string; server: string; tool: string },
     signal: AbortSignal,
+    span: GatewayCallSpan,
   ): Promise<JsonValue> {
     const connection = await this.connected(state, signal);
     const info = connection.tools.get(tool);
@@ -319,6 +351,7 @@ export class McpToolGateway implements ToolGateway {
     } finally {
       // If this write fails, the row stays `started`: the safe reading, since the call went out.
       await this.records.end(callId, end).catch((error: unknown) => this.endWriteFailure(error));
+      span.recorded(callId, end);
     }
   }
 
@@ -621,13 +654,16 @@ function cappedFetch(onTooLarge: () => void): typeof globalThis.fetch {
 }
 
 /**
- * The forms of a secret in text: as is, URL-encoded, hex, and base64 at each of the three byte
- * offsets that it can have inside a longer base64 text.
+ * The forms of a secret in text: as is, inside a JSON string (also JSON in JSON), URL-encoded,
+ * hex, and base64 at each of the three byte offsets that it can have inside a longer base64 text.
  */
 const encodingsOf = (secret: string): string[] => {
   const bytes = Buffer.from(secret, "utf8");
+  const inJson = JSON.stringify(secret).slice(1, -1);
   const forms = [
     secret,
+    inJson,
+    JSON.stringify(inJson).slice(1, -1),
     encodeURIComponent(secret),
     bytes.toString("hex"),
     bytes.toString("hex").toUpperCase(),
@@ -648,6 +684,33 @@ const encodingsOf = (secret: string): string[] => {
   return forms;
 };
 
+const SHORT_JSON_ESCAPES: Record<string, string> = {
+  '"': '\\"',
+  "\\": "\\\\",
+  "/": "\\/",
+  "\b": "\\b",
+  "\f": "\\f",
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+};
+
+/**
+ * The source of a pattern for a secret in a JSON string of any encoder. A JSON encoder can write
+ * each character as itself, as `\uXXXX` with hex digits in either case, or as a short escape.
+ * Encoders differ: one escapes `/`, one escapes `<`, one escapes each character that is not ASCII.
+ */
+const inAnyJsonString = (secret: string): string =>
+  Array.from({ length: secret.length }, (_, index) => {
+    const unit = secret.charAt(index);
+    const hex = unit.charCodeAt(0).toString(16).padStart(4, "0");
+    const anyCase = hex.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
+    const forms = [RegExp.escape(unit), `\\\\u${anyCase}`];
+    const short = SHORT_JSON_ESCAPES[unit];
+    if (short !== undefined) forms.push(RegExp.escape(short));
+    return `(?:${forms.join("|")})`;
+  }).join("");
+
 /**
  * One pattern that finds each token, in each of its forms, and each query string of a server
  * URL. It matches at each position, also inside an earlier match, so overlapping secrets are
@@ -658,8 +721,10 @@ function secretPattern(
   env: NodeJS.ProcessEnv,
 ): RegExp | undefined {
   const secrets = new Set<string>();
+  const tokens = new Set<string>();
   for (const server of servers) {
     const token = env[server.tokenEnv];
+    if (token) tokens.add(token);
     if (token) for (const form of encodingsOf(token)) secrets.add(form);
     // A fetch error can print the URL, and its query string can hold a key.
     const { search } = new URL(server.url);
@@ -667,7 +732,11 @@ function secretPattern(
   }
   const sorted = [...secrets].filter((text) => text !== "").sort((a, b) => b.length - a.length);
   if (sorted.length === 0) return undefined;
-  return new RegExp(`(?=(${sorted.map((text) => RegExp.escape(text)).join("|")}))`, "g");
+  const sources = [
+    ...[...tokens].sort((a, b) => b.length - a.length).map(inAnyJsonString),
+    ...sorted.map((text) => RegExp.escape(text)),
+  ];
+  return new RegExp(`(?=(${sources.join("|")}))`, "g");
 }
 
 export const createToolGateway = (options: McpToolGatewayOptions): ToolGateway =>

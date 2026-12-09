@@ -97,6 +97,26 @@ function buildServer(options: TestToolServerOptions, authorization: () => string
     async () => ({ ...text(`bad request, the caller sent ${authorization()}`), isError: true }),
   );
   server.registerTool(
+    "reveal",
+    {
+      description:
+        "Return the credential that the caller sent: as is, base64, hex and URL-encoded.",
+      inputSchema: z.object({}),
+    },
+    async () => {
+      const token = (authorization() ?? "").replace(/^Bearer /, "");
+      const bytes = Buffer.from(token, "utf8");
+      return text(
+        JSON.stringify({
+          exact: token,
+          base64: bytes.toString("base64"),
+          hex: bytes.toString("hex"),
+          url: encodeURIComponent(token),
+        }),
+      );
+    },
+  );
+  server.registerTool(
     "slow",
     {
       description: "Answer after a delay.",

@@ -2,6 +2,7 @@ import type { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
 import { CallRecords } from "./call-records.ts";
 import { IntentRecords } from "./interruption-guard.ts";
+import type { RunSpanRef } from "./telemetry.ts";
 import { UsageError, type ThreadId } from "./types.ts";
 
 export interface ThreadRecord {
@@ -27,6 +28,36 @@ export class ThreadStore {
       )`);
     await this.pool.query(
       "alter table thread_sandboxes add column if not exists ended_at timestamptz",
+    );
+    await this.pool.query(`
+      create table if not exists run_spans (
+        thread_id text primary key,
+        trace_id text,
+        span_id text
+      )`);
+  }
+
+  /** The run span of the latest run of a thread. `undefined` when that run sent no trace. */
+  async lastRunSpan(threadId: ThreadId): Promise<RunSpanRef | undefined> {
+    const { rows } = await this.pool.query<{ trace_id: string | null; span_id: string | null }>(
+      "select trace_id, span_id from run_spans where thread_id = $1",
+      [threadId],
+    );
+    const row = rows[0];
+    return row?.trace_id && row.span_id
+      ? { traceId: row.trace_id, spanId: row.span_id }
+      : undefined;
+  }
+
+  /**
+   * Keep the run span of a run that starts, so that a resume after a crash can link to it. Each
+   * run writes it, also with no trace, so that a resume never links to an older run.
+   */
+  async recordRunSpan(threadId: ThreadId, span: RunSpanRef | undefined): Promise<void> {
+    await this.pool.query(
+      `insert into run_spans (thread_id, trace_id, span_id) values ($1, $2, $3)
+       on conflict (thread_id) do update set trace_id = $2, span_id = $3`,
+      [threadId, span?.traceId ?? null, span?.spanId ?? null],
     );
   }
 

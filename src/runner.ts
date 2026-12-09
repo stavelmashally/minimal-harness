@@ -153,12 +153,14 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       return;
     }
 
+    const interrupted = intent.kind === "resume" ? await threads.lastRunSpan(threadId) : undefined;
     yield { type: "run_started", threadId };
-    const runTrace = startRunTrace(threadId);
+    const runTrace = startRunTrace(threadId, interrupted);
     gateway = createToolGateway({
       servers: config.toolServers,
       env: process.env,
       records: new CallRecords(pool),
+      trace: runTrace.gatewayCall,
     });
 
     let backend: SandboxBackend | undefined;
@@ -166,6 +168,8 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     let error: string | undefined;
     let failure: unknown;
     try {
+      // Written when the run starts: a run that `kill -9` stops never reaches its end.
+      await threads.recordRunSpan(threadId, runTrace.ref);
       const acquired = await acquireSandbox(config.sandbox, thread?.sandboxId);
       backend = acquired.backend;
       codeRuntime = new CodeRuntime({
@@ -225,6 +229,9 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         failure = caught;
       }
     }
+    // A gateway call that the eval time limit stopped can still be writing its call record.
+    // It ends here, so that its span goes in the trace.
+    await gateway.close();
     runTrace.end(outcome, failure);
     yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
   } finally {
