@@ -12,6 +12,8 @@ import {
 } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { stampRetryable } from "@langchain/core/errors";
+import { appendFileSync, existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 
 const stepSchema = z
@@ -26,6 +28,8 @@ const stepSchema = z
     /** Texts that the system prompt must contain, and texts that it must not contain. */
     expectSystem: z.array(z.string()).optional(),
     rejectSystem: z.array(z.string()).optional(),
+    /** The call waits until this file exists, then answers. A test uses it to stop the process during a model call. */
+    holdUntilFile: z.string().min(1).optional(),
     /** The step fails this many times, then answers. */
     failTimes: z.number().int().positive().optional(),
     /** The failure is not transient, so a retry cannot help. */
@@ -41,6 +45,11 @@ export type Script = z.infer<typeof scriptSchema>;
 
 /** The token counts of a step that sets no `usage`. */
 const DEFAULT_USAGE = { inputTokens: 10, outputTokens: 5 };
+
+/** The environment variable that names a file. The model appends one line `call <step>` to it for each call. */
+export const CALL_LOG_ENV = "SCRIPTED_MODEL_CALL_LOG";
+
+const HOLD_POLL_MS = 50;
 
 /** `{{command_id}}` in a string argument becomes the latest "Command ID: <id>" that a tool result named. */
 const fillCommandId = (value: string, messages: BaseMessage[]): string => {
@@ -90,6 +99,11 @@ export class ScriptedChatModel extends BaseChatModel {
   async _generate(messages: BaseMessage[]): Promise<ChatResult> {
     const index = messages.filter((message) => AIMessage.isInstance(message)).length;
     const step = this.script[index];
+    const callLog = process.env[CALL_LOG_ENV];
+    if (callLog) appendFileSync(callLog, `call ${index}\n`);
+    if (step?.holdUntilFile !== undefined) {
+      while (!existsSync(step.holdUntilFile)) await sleep(HOLD_POLL_MS);
+    }
     if (step === undefined) {
       throw new Error(`The script has no step ${index}. A script must end with a text step.`);
     }

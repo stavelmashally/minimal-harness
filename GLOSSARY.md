@@ -14,6 +14,14 @@ _Avoid_: Session, conversation, chat
 One execution of the agent on a thread, from a user prompt to the final answer or a failure.
 _Avoid_: Turn, invocation, job
 
+**Run State**:
+Whether a thread has a run in progress: `running` (a harness process holds the thread now), `interrupted` (a process stopped during a run, and the run can continue) or `idle` (the last run ended, also when it failed or stopped at the limit). The harness derives it from a lock in Postgres and from the checkpoint. It does not store it.
+_Avoid_: Status, thread status, run flag
+
+**Resume**:
+To continue an interrupted run from its last completed step. A resume is a run like any other: it has its own trace and the same model-call limit as the run that it continues.
+_Avoid_: Restart, retry, recover
+
 ### Agent tools
 
 **execute**:
