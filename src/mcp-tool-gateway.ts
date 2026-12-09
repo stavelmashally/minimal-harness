@@ -21,6 +21,7 @@ import {
   type ToolGateway,
   type ToolServerSummary,
 } from "./tool-gateway.ts";
+import { noGatewayTracer, type GatewayCallSpan, type GatewayTracer } from "./telemetry.ts";
 import { signatureOf } from "./tool-signature.ts";
 
 /** Connect and list the tools within this time. A tool server that is down must not hold up eval code. */
@@ -84,6 +85,8 @@ export interface McpToolGatewayOptions {
   /** The environment that holds the tokens. Only the gateway reads it. */
   readonly env: NodeJS.ProcessEnv;
   readonly records: CallRecords;
+  /** Makes a span for each call. The default makes none. */
+  readonly trace?: GatewayTracer;
 }
 
 const causeText = (error: unknown): string => {
@@ -113,6 +116,7 @@ export class McpToolGateway implements ToolGateway {
   private readonly byName = new Map<string, ServerState>();
   private readonly env: NodeJS.ProcessEnv;
   private readonly records: CallRecords;
+  private readonly trace: GatewayTracer;
   private readonly inFlight = new Set<Promise<unknown>>();
   private readonly checker = new ArgumentChecker(CHECK_TIMEOUT_MS);
   private readonly secrets: RegExp | undefined;
@@ -123,6 +127,7 @@ export class McpToolGateway implements ToolGateway {
   constructor(options: McpToolGatewayOptions) {
     this.env = options.env;
     this.records = options.records;
+    this.trace = options.trace ?? noGatewayTracer;
     this.secrets = secretPattern(options.servers, options.env);
     for (const config of options.servers) {
       if (config.tools.length === 0) continue;
@@ -177,26 +182,52 @@ export class McpToolGateway implements ToolGateway {
     context: CallContext,
     signal: AbortSignal,
   ): Promise<JsonValue> {
-    const state = this.permittedServer(server);
-    this.permittedTool(state, tool);
-    const running = this.takePlace(signal).then(async () => {
-      try {
-        return await this.callPermitted(
-          state,
-          tool,
-          args ?? {},
-          { ...context, server, tool },
-          signal,
+    const span = this.trace({ toolCallId: context.toolCallId, server, tool }, () =>
+      this.scrub(JSON.stringify(args ?? {})),
+    );
+    // The span ends inside the tracked promise, so `close` also waits for it.
+    const running = this.callChecked(server, tool, args ?? {}, context, signal, span).then(
+      (result) => {
+        span.succeeded(() => this.scrub(JSON.stringify(result)));
+        return result;
+      },
+      (error: unknown) => {
+        span.failed(error instanceof GatewayError ? error.kind : "_OTHER", () =>
+          this.scrub(causeText(error)),
         );
-      } finally {
-        this.leavePlace();
-      }
-    });
+        throw error;
+      },
+    );
     this.inFlight.add(running);
     try {
       return await running;
     } finally {
       this.inFlight.delete(running);
+    }
+  }
+
+  private async callChecked(
+    server: string,
+    tool: string,
+    args: unknown,
+    context: CallContext,
+    signal: AbortSignal,
+    span: GatewayCallSpan,
+  ): Promise<JsonValue> {
+    const state = this.permittedServer(server);
+    this.permittedTool(state, tool);
+    await this.takePlace(signal);
+    try {
+      return await this.callPermitted(
+        state,
+        tool,
+        args,
+        { ...context, server, tool },
+        signal,
+        span,
+      );
+    } finally {
+      this.leavePlace();
     }
   }
 
@@ -277,6 +308,7 @@ export class McpToolGateway implements ToolGateway {
     args: unknown,
     call: { threadId: string; toolCallId: string; server: string; tool: string },
     signal: AbortSignal,
+    span: GatewayCallSpan,
   ): Promise<JsonValue> {
     const connection = await this.connected(state, signal);
     const info = connection.tools.get(tool);
@@ -319,6 +351,7 @@ export class McpToolGateway implements ToolGateway {
     } finally {
       // If this write fails, the row stays `started`: the safe reading, since the call went out.
       await this.records.end(callId, end).catch((error: unknown) => this.endWriteFailure(error));
+      span.recorded(callId, end);
     }
   }
 

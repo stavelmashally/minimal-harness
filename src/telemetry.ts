@@ -3,6 +3,7 @@ import {
   DiagLogLevel,
   ROOT_CONTEXT,
   SpanKind,
+  TraceFlags,
   SpanStatusCode,
   trace,
   type Attributes,
@@ -23,6 +24,7 @@ import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import type { Serialized } from "@langchain/core/load/serializable";
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatGeneration, LLMResult } from "@langchain/core/outputs";
+import type { CallEnd } from "./call-records.ts";
 import { ConfigError } from "./config.ts";
 import { executeStateOf } from "./process-manager.ts";
 import type { RunOutcome, ThreadId } from "./types.ts";
@@ -51,6 +53,7 @@ export const GENAI = {
     toolCallId: "gen_ai.tool.call.id",
     toolType: "gen_ai.tool.type",
     errorType: "error.type",
+    mcpMethodName: "mcp.method.name",
     // Opt-in content.
     inputMessages: "gen_ai.input.messages",
     outputMessages: "gen_ai.output.messages",
@@ -62,6 +65,11 @@ export const GENAI = {
     runOutcome: "minimal_harness.run.outcome",
     executeExitCode: "minimal_harness.execute.exit_code",
     executeBackground: "minimal_harness.execute.background",
+    // A gateway tool call: the tool server name from the configuration, and the ID and the
+    // end state of its call record, which join the span to its row in `gateway_calls`.
+    toolServer: "minimal_harness.tool_server.name",
+    gatewayCallId: "minimal_harness.gateway.call_id",
+    gatewayCallState: "minimal_harness.gateway.call_state",
   },
   metric: {
     inputTokens: "gen_ai.client.inference.operation.input_tokens",
@@ -73,6 +81,9 @@ export const GENAI = {
   unit: { token: "{token}", seconds: "s" },
   captureContentEnv: "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT",
   toolTypeFunction: "function",
+  /** A tool that calls an external API from the agent side: a gateway tool. */
+  toolTypeExtension: "extension",
+  mcpToolsCall: "tools/call",
   tokenBuckets: [
     1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864,
   ],
@@ -89,6 +100,13 @@ const SERVICE_NAME = "minimal-harness";
 const SCOPE = "minimal-harness";
 /** The time that the CLI waits for the last export before it exits. */
 const FLUSH_BOUND_MS = 3000;
+/**
+ * Ended spans go out within this time. A process that `kill -9` stops loses only the spans of
+ * its last half second, so the trace that a resumed run links to has data.
+ */
+const EXPORT_DELAY_MS = 500;
+/** A longer string attribute, for example captured content, is cut to this many characters. */
+const MAX_ATTRIBUTE_CHARS = 16_384;
 const METRIC_INTERVAL_MS = 10_000;
 
 type Protocol = "http/protobuf" | "http/json";
@@ -195,12 +213,19 @@ export function startTelemetry(env: NodeJS.ProcessEnv = process.env): void {
 
   const tracerProvider = new BasicTracerProvider({
     resource,
+    spanLimits: {
+      attributeValueLengthLimit:
+        env.OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT || env.OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT
+          ? undefined
+          : MAX_ATTRIBUTE_CHARS,
+    },
     spanProcessors: config.traces
       ? [
           new BatchSpanProcessor(
             config.traces.protocol === "http/json"
               ? new JsonTraceExporter({ timeoutMillis })
               : new ProtoTraceExporter({ timeoutMillis }),
+            env.OTEL_BSP_SCHEDULE_DELAY ? {} : { scheduledDelayMillis: EXPORT_DELAY_MS },
           ),
         ]
       : [],
@@ -287,20 +312,64 @@ export async function shutdownTelemetry(): Promise<boolean> {
   return current ? current.shutdown() : true;
 }
 
+/** The trace ID and the span ID of the run span of one run, as W3C hex text. */
+export interface RunSpanRef {
+  readonly traceId: string;
+  readonly spanId: string;
+}
+
+/** One gateway tool call, from the `eval` call that made it. */
+export interface GatewayCall {
+  /** The tool call ID of the `eval` call. */
+  readonly toolCallId: string;
+  readonly server: string;
+  readonly tool: string;
+}
+
+/** The span of one gateway tool call. The content functions run only when content capture is on. */
+export interface GatewayCallSpan {
+  /** The call record of the call and the state that it ended with. */
+  recorded(callId: string, state: CallEnd): void;
+  succeeded(result: () => string): void;
+  failed(errorType: string, message: () => string): void;
+}
+
+/** Opens the span of a gateway tool call, as a child of the span of its `eval` call. */
+export type GatewayTracer = (call: GatewayCall, args: () => string) => GatewayCallSpan;
+
 export interface RunTrace {
   /** Callbacks for the agent. They make the model call spans and the tool call spans. */
   readonly callbacks: BaseCallbackHandler[];
+  /** The run span, for the link of a later resume. `undefined` when no trace is sent. */
+  readonly ref: RunSpanRef | undefined;
+  readonly gatewayCall: GatewayTracer;
   /** Close the trace. A second call does nothing. */
   end(outcome: RunOutcome, error?: unknown): void;
 }
 
-const NO_TRACE: RunTrace = { callbacks: [], end: () => {} };
+const NO_GATEWAY_SPAN: GatewayCallSpan = {
+  recorded: () => {},
+  succeeded: () => {},
+  failed: () => {},
+};
+
+export const noGatewayTracer: GatewayTracer = () => NO_GATEWAY_SPAN;
+
+const NO_TRACE: RunTrace = {
+  callbacks: [],
+  ref: undefined,
+  gatewayCall: noGatewayTracer,
+  end: () => {},
+};
 
 /** The run traces that are still open, so a signal can end them. */
 const openTraces = new Set<RunTrace>();
 
-/** Open the trace of one run. The thread ID is the conversation ID on every span. */
-export function startRunTrace(threadId: ThreadId): RunTrace {
+/**
+ * Open the trace of one run. The thread ID is the conversation ID on every span. A resumed run
+ * gives the run span of the interrupted run, and its run span links to it.
+ */
+export function startRunTrace(threadId: ThreadId, resumes?: RunSpanRef): RunTrace {
   if (!active) return NO_TRACE;
   const { instruments, captureContent } = active;
   const base: Attributes = { [GENAI.attr.conversationId]: threadId };
@@ -308,6 +377,7 @@ export function startRunTrace(threadId: ThreadId): RunTrace {
   const span = instruments.tracer.startSpan(GENAI.operation.invokeAgent, {
     kind: SpanKind.INTERNAL,
     attributes: { ...base, [GENAI.attr.operationName]: GENAI.operation.invokeAgent },
+    ...(resumes && { links: [{ context: { ...resumes, traceFlags: TraceFlags.SAMPLED } }] }),
   });
   const handler = new GenAiCallbackHandler(
     instruments,
@@ -316,8 +386,11 @@ export function startRunTrace(threadId: ThreadId): RunTrace {
     trace.setSpan(ROOT_CONTEXT, span),
   );
   let ended = false;
+  const { traceId, spanId } = span.spanContext();
   const runTrace: RunTrace = {
     callbacks: [handler],
+    ref: { traceId, spanId },
+    gatewayCall: (call, args) => handler.startGatewayCall(call, args),
     end(outcome, error) {
       if (ended) return;
       ended = true;
@@ -384,6 +457,9 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
   private readonly base: Attributes;
   private readonly parent: Context;
   private readonly pending = new Map<string, Pending>();
+  /** The context of each tool call span by tool call ID, for the gateway calls of an `eval` call. */
+  private readonly toolContexts = new Map<string, Context>();
+  private gatewayCalls = 0;
 
   constructor(
     instruments: Instruments,
@@ -541,6 +617,7 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
       { kind: SpanKind.INTERNAL, attributes },
       this.parent,
     );
+    if (toolCallId) this.toolContexts.set(toolCallId, trace.setSpan(this.parent, span));
     if (this.captureContent) span.setAttribute(GENAI.attr.toolCallArguments, input);
     this.pending.set(runId, {
       span,
@@ -572,6 +649,64 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
     if (entry) this.fail(entry, error, this.instruments.toolDuration);
   }
 
+  /**
+   * The parent is found by the tool call ID of the `eval` call, not by the active context: the
+   * host call comes from a worker thread message, which carries no context. The context stays
+   * after the `eval` span ends, so a call that ends later (for example after the eval time
+   * limit) still gets its parent.
+   */
+  startGatewayCall(call: GatewayCall, args: () => string): GatewayCallSpan {
+    const attributes: Attributes = {
+      ...this.base,
+      [GENAI.attr.operationName]: GENAI.operation.executeTool,
+      [GENAI.attr.toolName]: call.tool,
+      [GENAI.attr.toolType]: GENAI.toolTypeExtension,
+      [GENAI.attr.mcpMethodName]: GENAI.mcpToolsCall,
+      [GENAI.attr.toolServer]: call.server,
+    };
+    const span = this.instruments.tracer.startSpan(
+      `${GENAI.operation.executeTool} ${call.tool}`,
+      { kind: SpanKind.CLIENT, attributes },
+      this.toolContexts.get(call.toolCallId) ?? this.parent,
+    );
+    if (this.captureContent) span.setAttribute(GENAI.attr.toolCallArguments, args());
+    // A key of its own in `pending`, so that a signal also ends a gateway call that is in flight.
+    const key = `gateway:${++this.gatewayCalls}`;
+    this.pending.set(key, {
+      span,
+      toolName: call.tool,
+      startedAt: performance.now(),
+      metricAttributes: {
+        [GENAI.attr.operationName]: GENAI.operation.executeTool,
+        [GENAI.attr.toolName]: call.tool,
+      },
+    });
+    return {
+      recorded: (callId, state) => {
+        span.setAttributes({
+          [GENAI.attr.gatewayCallId]: callId,
+          [GENAI.attr.gatewayCallState]: state,
+        });
+      },
+      succeeded: (result) => {
+        const entry = this.take(key);
+        if (!entry) return;
+        if (this.captureContent) span.setAttribute(GENAI.attr.toolCallResult, result());
+        this.finish(entry, this.instruments.toolDuration);
+      },
+      failed: (errorType, message) => {
+        const entry = this.take(key);
+        if (!entry) return;
+        this.failWith(
+          entry,
+          errorType,
+          this.captureContent ? message() : "",
+          this.instruments.toolDuration,
+        );
+      },
+    };
+  }
+
   private take(runId: string): Pending | undefined {
     const entry = this.pending.get(runId);
     this.pending.delete(runId);
@@ -584,9 +719,12 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
   }
 
   private fail(entry: Pending, error: Error, duration: Histogram): void {
-    const errorType = errorTypeOf(error);
+    this.failWith(entry, errorTypeOf(error), error.message, duration);
+  }
+
+  private failWith(entry: Pending, errorType: string, message: string, duration: Histogram): void {
     entry.span.setAttribute(GENAI.attr.errorType, errorType);
-    entry.span.setStatus(errorStatus(this.captureContent, error.message));
+    entry.span.setStatus(errorStatus(this.captureContent, message));
     entry.span.end();
     duration.record(seconds(entry.startedAt), {
       ...entry.metricAttributes,
