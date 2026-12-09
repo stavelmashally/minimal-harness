@@ -176,14 +176,31 @@ class AbortableAdapterFactory extends DefaultAdapterFactory {
   }
 }
 
+/**
+ * Under load, execd can answer "command not found" for a moment after it started a command, and
+ * the start can end with no command ID. Both are faults of the start, not of the file.
+ */
+const START_GRACE_MS = 3000;
+
+const notFoundYet = (error: unknown): boolean => {
+  const detail = (error as { error?: { message?: unknown } } | undefined)?.error?.message;
+  return /command not found/i.test(String(detail ?? (error as Error | undefined)?.message));
+};
+
+class CommandNotStarted extends Error {}
+
 async function waitForCommand(
   commands: ExecdStack["commands"],
   commandId: string,
   stop: AbortSignal,
 ): Promise<number | null> {
+  const graceEnd = Date.now() + START_GRACE_MS;
   for (let wait = POLL_MS.first; ; wait = Math.min(wait * 2, POLL_MS.most)) {
-    const status = await commands.getCommandStatus(commandId);
-    if (status.running === false) return status.exitCode ?? null;
+    const status = await commands.getCommandStatus(commandId).catch((error: unknown) => {
+      if (notFoundYet(error) && Date.now() < graceEnd) return undefined;
+      throw error;
+    });
+    if (status?.running === false) return status.exitCode ?? null;
     await sleep(wait, undefined, { signal: stop });
   }
 }
@@ -275,6 +292,26 @@ class OpenSandboxBackend extends BaseSandbox {
     content: string | undefined,
     signal?: AbortSignal,
   ): Promise<{ verdict: FileVerdict; content: Uint8Array }> {
+    try {
+      return await this.runFileScriptOnce(mode, path, content, signal);
+    } catch (error) {
+      if (!(error instanceof CommandNotStarted)) throw error;
+    }
+    // A second run is safe: a read changes nothing, and a write replaces the file as a whole.
+    try {
+      return await this.runFileScriptOnce(mode, path, content, signal);
+    } catch (error) {
+      if (!(error instanceof CommandNotStarted)) throw error;
+      throw failed(path, "OpenSandbox did not return a command ID");
+    }
+  }
+
+  private async runFileScriptOnce(
+    mode: "read" | "write",
+    path: string,
+    content: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<{ verdict: FileVerdict; content: Uint8Array }> {
     const deadline = AbortSignal.timeout(FILE_COMMAND_SECONDS * 1000);
     const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const { commands, files } = this.adapters.execdUntil(stop);
@@ -300,7 +337,7 @@ class OpenSandboxBackend extends BaseSandbox {
         },
       });
       commandId = started.id;
-      if (!commandId) throw failed(path, "OpenSandbox did not return a command ID");
+      if (!commandId) throw new CommandNotStarted();
       const log = logPathOf(commandId);
       leftovers.push(log);
       const exitCode = await waitForCommand(commands, commandId, stop);
