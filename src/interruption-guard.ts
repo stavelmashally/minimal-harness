@@ -1,6 +1,7 @@
 import { ToolMessage } from "@langchain/core/messages";
-import { createMiddleware } from "langchain";
+import { createMiddleware, tool } from "langchain";
 import type pg from "pg";
+import { z } from "zod";
 
 /** One agent tool call of a thread. The model gives the tool call ID, and the checkpoint keeps it. */
 export interface ToolCallKey {
@@ -50,6 +51,26 @@ export type InterruptedError = (call: ToolCallKey) => string | Promise<string>;
 export const INTERRUPTED_COMMAND = `The harness stopped while this command ran. The harness did not run the command again. The result of the command is not known: the command possibly did not start, or it completed partly or fully, and it can still run in the sandbox. Examine the sandbox, for example its files and processes, before you decide what to do.`;
 
 /**
+ * The error of a guarded call that was interrupted. Its class name is the `error.type` of the
+ * tool call span.
+ */
+export class ToolCallInterrupted extends Error {
+  override name = "ToolCallInterrupted";
+}
+
+/**
+ * A tool in place of the guarded one, with its name, that only throws the interrupted error.
+ * The agent runs it as it runs any tool, so the call gets its tool call span.
+ */
+const interruptedStandIn = (name: string, message: string) =>
+  tool(
+    () => {
+      throw new ToolCallInterrupted(message);
+    },
+    { name, description: message, schema: z.looseObject({}) },
+  );
+
+/**
  * Runs each call of a guarded tool at most once (ADR 0004). Before a call runs, it writes the
  * intent record. A call that already has one gets the interrupted error of its tool, and does
  * not run.
@@ -78,11 +99,12 @@ export const interruptionGuard = (
         throw new Error(`The harness could not record the call, so it did not run. ${reason}`);
       });
       if (firstRun) return handler(request);
-      return new ToolMessage({
-        content: await interrupted(call),
-        tool_call_id: id,
-        name,
-        status: "error",
-      });
+      const content = await interrupted(call);
+      try {
+        await handler({ ...request, tool: interruptedStandIn(name, content) });
+      } catch (error) {
+        if (!(error instanceof ToolCallInterrupted)) throw error;
+      }
+      return new ToolMessage({ content, tool_call_id: id, name, status: "error" });
     },
   });
