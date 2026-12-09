@@ -17,6 +17,7 @@ import {
   type SandboxBackend,
 } from "./sandbox.ts";
 import { busyError, claimThread, RunLock } from "./run-state.ts";
+import { sandboxBinding } from "./sandbox-binding.ts";
 import { startRunTrace } from "./telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
 import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
@@ -113,12 +114,12 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     const thread =
       intent.threadId === undefined ? undefined : await threads.findOpen(intent.threadId);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
-    codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
 
     const reader = buildStateReader({
       model: createModel(config.model),
       checkpointer,
-      codeRuntime,
+      // The reader runs no code. The code runtime of the run needs the sandbox, which comes later.
+      codeRuntime: new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds }),
       limits: config.limits,
     });
     const claim = await claimThread(config.databaseUrl, threadId, () =>
@@ -146,6 +147,10 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     try {
       const acquired = await acquireSandbox(config.sandbox, thread?.sandboxId);
       backend = acquired.backend;
+      codeRuntime = new CodeRuntime({
+        limitSeconds: config.limits.evalTimeoutSeconds,
+        bindings: { ...sandboxBinding(backend) },
+      });
       const agent = buildAgent({
         model: createModel(config.model),
         backend,

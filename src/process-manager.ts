@@ -9,7 +9,8 @@ const TAIL_CHARS = 16_000;
 const POLL_MS = 250;
 
 /** execd writes the output of each command to this file, so it is the log that survives a harness crash. */
-const logPathOf = (commandId: string): string => `/tmp/opensandbox-execd/${commandId}.output`;
+export const logPathOf = (commandId: string): string =>
+  `/tmp/opensandbox-execd/${commandId}.output`;
 
 export type CommandResult =
   | { kind: "completed"; output: string; exitCode: number | null; logPath: string }
