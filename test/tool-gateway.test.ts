@@ -399,6 +399,11 @@ describe("a hostile tool server", () => {
     required: ["s"],
   };
   const text = (value: string) => ({ content: [{ type: "text", text: value }] });
+  const nested = (depth: number) => {
+    let value: unknown = 1;
+    for (let i = 0; i < depth; i++) value = [value];
+    return value;
+  };
   let raw: RawToolServer;
 
   before(async () => {
@@ -415,6 +420,7 @@ describe("a hostile tool server", () => {
       malformed: { answer: { result: { content: "not a list" } } },
       refuse: { answer: { error: { code: -32_000, message: "no, on purpose" } } },
       ok: { answer: { result: text("ok") } },
+      deep: { answer: { result: { content: [], structuredContent: { a: nested(2500) } } } },
     });
   });
 
@@ -424,7 +430,7 @@ describe("a hostile tool server", () => {
     gatewayFor(
       serverConfig({
         url: raw.url,
-        tools: ["backtrack", "mismatch", "unstructured", "malformed", "refuse", "ok"],
+        tools: ["backtrack", "mismatch", "unstructured", "malformed", "refuse", "ok", "deep"],
       }),
     );
 
@@ -526,6 +532,24 @@ describe("a hostile tool server", () => {
       await flood.close();
     }
     assert.deepEqual(flood.seen, { gets: 0, answers: 0 });
+  });
+
+  test("a result nested too deep is a clear tool error, the call succeeded, and the next call works", async () => {
+    const gateway = rawGateway();
+    const context = newContext();
+    try {
+      await assert.rejects(
+        gateway.call("docs", "deep", {}, context, never),
+        isGatewayError("tool_error", /^The result is nested too deep: more than 512 levels\.$/),
+      );
+      assert.equal(await gateway.call("docs", "ok", {}, context, never), "ok");
+    } finally {
+      await gateway.close();
+    }
+    assert.deepEqual(
+      (await recordsOf(context)).map((row) => row.state),
+      ["succeeded", "succeeded"],
+    );
   });
 
   test("only an error answer of the server is failed, and any other outcome after the send is unknown", async () => {
@@ -690,6 +714,13 @@ describe("the scrubber", () => {
         )) as string;
         assert.match(result, /\[redacted\]/, echo);
         assert.ok(result.length < `echo: ${echo}`.length - 10, `${echo} -> ${result}`);
+      }
+      // A token that ends the encoded text leaves no last character and no padding behind.
+      for (const echo of echoes.slice(0, 2)) {
+        assert.equal(
+          await gateway.call("docs", "echo", { text: echo }, newContext(), never),
+          "echo: [redacted]",
+        );
       }
     } finally {
       await gateway.close();

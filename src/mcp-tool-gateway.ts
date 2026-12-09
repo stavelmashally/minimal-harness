@@ -44,6 +44,9 @@ const MAX_PARALLEL_CALLS = 16;
 
 const REDACTED = "[redacted]";
 
+/** A result nested deeper than this is refused, so the scrubber stays far from the end of the stack. */
+const MAX_RESULT_DEPTH = 512;
+
 /**
  * The client compiles and runs each `outputSchema` of a tool server on this thread, and a
  * schema `pattern` can backtrack for hours. The gateway does not check results: a result goes
@@ -548,15 +551,22 @@ export class McpToolGateway implements ToolGateway {
     return end === -1 ? text : out + text.slice(copied, start) + REDACTED + text.slice(end);
   }
 
-  private scrubValue(value: JsonValue): JsonValue {
+  private scrubValue(value: JsonValue, depth = 0): JsonValue {
     if (typeof value === "string") return this.scrub(value);
-    if (Array.isArray(value)) return value.map((item) => this.scrubValue(item));
-    if (value !== null && typeof value === "object") {
-      return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [this.scrub(key), this.scrubValue(item)]),
+    if (value === null || typeof value !== "object") return value;
+    if (depth === MAX_RESULT_DEPTH) {
+      throw new GatewayError(
+        "tool_error",
+        `The result is nested too deep: more than ${MAX_RESULT_DEPTH} levels.`,
       );
     }
-    return value;
+    if (Array.isArray(value)) return value.map((item) => this.scrubValue(item, depth + 1));
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        this.scrub(key),
+        this.scrubValue(item, depth + 1),
+      ]),
+    );
   }
 }
 
@@ -625,11 +635,14 @@ const encodingsOf = (secret: string): string[] => {
   for (const offset of [0, 1, 2]) {
     const shifted = Buffer.concat([Buffer.alloc(offset), bytes]);
     for (const encoding of ["base64", "base64url"] as const) {
-      const text = shifted.toString(encoding).replace(/=+$/, "");
+      const padded = shifted.toString(encoding);
+      const text = padded.replace(/=+$/, "");
       // Keep the characters that depend on the secret bytes alone, not on what is next to them.
       const first = Math.ceil((offset * 8) / 6);
       const last = Math.floor(((offset + bytes.length) * 8) / 6);
       forms.push(text.slice(first, last));
+      // When the secret ends the encoded bytes, its last character and the padding are known too.
+      forms.push(padded.slice(first), text.slice(first));
     }
   }
   return forms;
