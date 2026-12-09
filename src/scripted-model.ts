@@ -51,14 +51,19 @@ export const CALL_LOG_ENV = "SCRIPTED_MODEL_CALL_LOG";
 
 const HOLD_POLL_MS = 50;
 
-/** `{{command_id}}` in a string argument becomes the latest "Command ID: <id>" that a tool result named. */
+/**
+ * `{{command_id}}` in a string argument becomes the latest "Command ID: <id>" that a tool result
+ * named, and `{{command_id_<n>}}` becomes the n-th, from 1.
+ */
 const fillCommandId = (value: string, messages: BaseMessage[]): string => {
   const ids = messages
     .filter((message) => ToolMessage.isInstance(message))
     .flatMap((message) =>
       [...message.text.matchAll(/Command ID: (\w+)/g)].map((match) => match[1]),
     );
-  return value.replaceAll("{{command_id}}", ids.at(-1) ?? "");
+  return value
+    .replaceAll("{{command_id}}", ids.at(-1) ?? "")
+    .replaceAll(/\{\{command_id_(\d+)\}\}/g, (_, n: string) => ids[Number(n) - 1] ?? "");
 };
 
 /** Failed attempts per step. Retries happen inside one process, so process memory is enough. */
