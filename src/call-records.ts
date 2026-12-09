@@ -49,14 +49,25 @@ export class CallRecords {
         state text not null check (state in ('started', 'succeeded', 'failed', 'unknown'))
       )`);
     // A table from before the state `unknown` keeps its old CHECK through `if not exists`.
+    // Each CHECK on `state` without `unknown` goes, whatever its name.
     await this.pool.query(`
-      do $$ begin
+      do $$
+      declare old record;
+      begin
+        for old in
+          select conname from pg_constraint
+          where conrelid = 'gateway_calls'::regclass and contype = 'c'
+            and conkey = array[(select attnum from pg_attribute
+              where attrelid = 'gateway_calls'::regclass and attname = 'state')]
+            and pg_get_constraintdef(oid) not like '%unknown%'
+        loop
+          execute format('alter table gateway_calls drop constraint %I', old.conname);
+        end loop;
         if not exists (
           select from pg_constraint
-          where conrelid = 'gateway_calls'::regclass and conname = 'gateway_calls_state_check'
+          where conrelid = 'gateway_calls'::regclass and contype = 'c'
             and pg_get_constraintdef(oid) like '%unknown%'
         ) then
-          alter table gateway_calls drop constraint if exists gateway_calls_state_check;
           alter table gateway_calls add constraint gateway_calls_state_check
             check (state in ('started', 'succeeded', 'failed', 'unknown'));
         end if;

@@ -571,7 +571,7 @@ describe("call records in a table from before the state unknown", () => {
         tool text not null,
         started_at timestamptz not null default now(),
         ended_at timestamptz,
-        state text not null check (state in ('started', 'succeeded', 'failed'))
+        state text not null constraint state_allowed check (state in ('started', 'succeeded', 'failed'))
       )`);
   });
 
