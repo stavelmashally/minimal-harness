@@ -4,7 +4,7 @@ Minimal Harness is a single-tenant, self-hosted agent harness. The agent works t
 
 ## Status
 
-The design is complete. The implementation is in progress, and there is no release. The [spec](https://github.com/stavelmashally/minimal-harness/issues/1) lists the tickets and their state.
+Version 1 is implemented: all tickets of the [spec](https://github.com/stavelmashally/minimal-harness/issues/1) are merged. There is no release. The open issues list the known problems.
 
 ## Set up and first run
 
@@ -210,6 +210,8 @@ A scripted model can replace the real model. The script in `examples/hello.scrip
 HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "make a file"
 ```
 
+The image holds a copy of `examples/`. After you change a script or add one, build the image again: `docker compose build harness`. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/scripted-model.ts` has the full schema.
+
 ### Long commands
 
 A command that ends within the yield window returns its output and exit code. The yield window is `sandbox.yieldSeconds` in `harness.config.ts`. It is 30 seconds by default, and the model cannot change it.
@@ -256,9 +258,10 @@ Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: t
 
 ### Stop
 
+- Ctrl-C in the terminal stops a run, and so does `docker stop <container>`. A `SIGTERM` or `SIGINT` that another process sends to `docker compose run` stops only the Compose client: the run continues in its container. Find the container with `docker ps` and stop it with `docker stop`.
 - `docker compose down` stops the services. The Postgres data stays in a named volume.
 - `docker compose down --volumes` also deletes the data.
-- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. Remove them with `docker rm -f $(docker ps -aq --filter label=opensandbox.io/id)`.
+- Each thread owns one sandbox. Stopping the services does not destroy the sandboxes. To destroy the sandbox of one thread, run `end` on the thread before you stop the services. To remove all sandboxes on the machine, run `docker ps -aq --filter label=opensandbox.io/id | xargs docker rm -f`. This command also removes the sandboxes of another OpenSandbox server on the machine. With no sandbox, it prints an error from `docker rm` and removes nothing.
 
 ## Develop
 
@@ -279,7 +282,7 @@ pnpm test
 | `pnpm format:check` | Checks the format. |
 | `pnpm test` | Starts the CLI as a child process against the services of the Compose file, with a scripted model. |
 
-The tests need the Compose services and the secrets in `.env`. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test. A kill test uses `test/helpers/kill.ts` too. It holds a model call open, stops the CLI with `SIGKILL`, and counts model calls and the side effects of commands.
+The tests need the Compose services and the secrets in `.env`. They connect to the fixed host ports of the Compose file (Postgres on 25432, OpenSandbox on 28090), so only one copy of the repository can run its services on a machine at a time. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test. A kill test uses `test/helpers/kill.ts` too. It holds a model call open, stops the CLI with `SIGKILL`, and counts model calls and the side effects of commands.
 
 ## Documents
 

@@ -54,6 +54,10 @@ services:
     configs:
       - source: opensandbox-config
         target: /etc/opensandbox/config.toml
+    # The server needs the sandbox images. This dependency also makes `up --wait` accept the
+    # normal exit of the `sandbox-images` service.
+    depends_on:
+      sandbox-images: { condition: service_completed_successfully }
     environment:
       SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml
     healthcheck:
@@ -104,6 +108,8 @@ services:
       opensandbox: { condition: service_healthy }
       jaeger: { condition: service_healthy }
       sandbox-images: { condition: service_completed_successfully }
+    # An init process as PID 1 passes signals to the CLI and reaps child processes.
+    init: true
     environment:
       DATABASE_URL: postgres://harness:${POSTGRES_PASSWORD:?Run scripts/setup.sh to create .env}@postgres:5432/harness
       OPENSANDBOX_DOMAIN: opensandbox:8090
