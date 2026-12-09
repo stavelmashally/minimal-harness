@@ -88,7 +88,7 @@ The model, not the harness, decides if it is safe to run the command again. Some
 - The process stopped after it wrote the intent record and before the command started. The command did not run.
 - The process stopped after the command ended and before the checkpoint saved its result. The command completed, but its output is lost.
 
-A call that returned before the crash keeps its saved result, also when it ran in parallel with an interrupted call. A command that went to the background before the crash has a result (its command ID), so it is not interrupted. If the sandbox was also lost, the model gets the interrupted error and then the notice that the workspace is reset.
+A call that returned before the crash keeps its saved result, also when it ran in parallel with an interrupted call. A command that went to the background before the crash has a result (its command ID), so it is not interrupted. If the sandbox was also lost, the model gets the interrupted error and then the notice that the workspace is reset. The harness does not yet guard eval code that was running at the crash. After a resume, that code can run a second time.
 
 The harness does not try a failed `execute` call again. Only model calls are tried again.
 
