@@ -99,7 +99,8 @@ export class ArgumentChecker {
           this.limitMs,
         );
         try {
-          worker.thread.postMessage({ id, key: job.key, schema: job.schema, value: job.value });
+          const { key, schema, value } = job;
+          worker.thread.postMessage({ id, key, schema, value } satisfies CheckRequest);
         } catch (error) {
           this.finish(id, { kind: "stopped", reason: String(error) });
         }
