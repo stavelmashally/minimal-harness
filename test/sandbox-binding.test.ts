@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { acquireSandbox, type SandboxBackend } from "../src/sandbox.ts";
+import { sandboxBinding } from "../src/sandbox-binding.ts";
 import { runCli, type CliResult } from "./helpers/cli.ts";
 import {
   commandInSandbox,
@@ -35,20 +36,27 @@ describe("the sandbox binding: files between eval and execute", () => {
         ),
         execute("cat /workspace/notes/today.txt; cat /workspace/abs.txt; echo; ls -A /workspace"),
         execute(
-          "printf 'from a command: ünï ✓' > made.txt; mkdir -p deep/er && echo nested > deep/er/f.txt",
+          "printf 'from a command: ünï ✓' > made.txt; mkdir -p deep/er && echo nested > deep/er/f.txt; printf old > owned.txt; chown nobody:nogroup owned.txt; chmod 640 owned.txt",
         ),
         evalStep(
-          `({
+          `await sandbox.writeFile({ path: "owned.txt", content: "new" });
+          ({
             absolute: await sandbox.readFile({ path: "/workspace/made.txt" }),
             relative: await sandbox.readFile({ path: "made.txt" }),
             dotted: await sandbox.readFile({ path: "./deep/../deep/er/f.txt" }),
           })`,
         ),
+        execute("stat -c 'OWNED %U:%G %a' owned.txt; cat owned.txt"),
         { text: "Done." },
       ],
     });
 
     assert.equal(result.exitCode, 0, result.stderr);
+    assert.match(
+      result.stdout,
+      /^OWNED nobody:nogroup 640\nnew/m,
+      "a replaced file keeps its owner and mode",
+    );
     assert.deepEqual(returnedObject(result), {
       path: "/workspace/notes/today.txt",
       bytes: Buffer.byteLength("from eval: héllo ✓ 😀\n"),
@@ -368,6 +376,33 @@ describe("the sandbox binding: the workspace boundary", () => {
   });
 });
 
+describe("the sandbox binding: no request outlives its call", () => {
+  test("a command that swaps the log of a read for a FIFO does not keep the CLI alive", async () => {
+    const evalTimeoutSeconds = 8;
+    const started = Date.now();
+    const result = await runCli(["run", "fifo log"], {
+      script: [
+        execute(
+          `echo hi > r.txt; printf '#!/bin/bash\\nL=$(readlink /proc/$$/fd/1); rm -f $L; mkfifo $L\\n' > /usr/bin/head`,
+        ),
+        evalStep(`await sandbox.readFile({ path: "r.txt" })`),
+        { text: "Done." },
+      ],
+      evalTimeoutSeconds,
+      timeoutMs: 120_000,
+    });
+    const seconds = (Date.now() - started) / 1000;
+
+    assert.equal(result.timedOut, false, "the CLI process exited");
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.match(result.stdout, /ran longer than the limit of 8 seconds/);
+    assert.ok(
+      seconds < evalTimeoutSeconds + 10,
+      `the CLI process exited ${seconds} s after its start`,
+    );
+  });
+});
+
 /**
  * A command in the sandbox runs as root, so it can defeat the checks in the sandbox. It must
  * not be able to make the harness hold more memory or wait longer than the limits. These tests
@@ -376,6 +411,8 @@ describe("the sandbox binding: the workspace boundary", () => {
 describe("the sandbox binding: the host against a hostile command", () => {
   let backend: SandboxBackend;
   const MAX_GROWTH_BYTES = 128 * 1024 * 1024;
+  /** Without a bound on the calls at a time, 255 reads grew the memory by about 700 MB. */
+  const MAX_PARALLEL_GROWTH_BYTES = 384 * 1024 * 1024;
 
   before(async () => {
     ({ backend } = await acquireSandbox(
@@ -454,5 +491,71 @@ describe("the sandbox binding: the host against a hostile command", () => {
       "sleep 1; ls -A /workspace /tmp | grep -E 'mh-write|minimal-harness'; pgrep -xc sleep",
     );
     assert.equal(left.output.trim(), "0", "no temporary file, staged file or command is left");
+  });
+
+  test("a call whose command is stopped returns at its signal, and the command is still ended", async () => {
+    const restore = await hostile("mv", "kill -STOP $PPID; sleep 600");
+    try {
+      const started = Date.now();
+      await assert.rejects(backend.writeWorkspaceFile("stop.txt", "x", AbortSignal.timeout(1500)));
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 2500, `the call returned ${elapsed} ms after its start`);
+    } finally {
+      await restore();
+    }
+    let stopped = "";
+    for (let i = 0; i < 15; i++) {
+      stopped = (await backend.execute("ps -eo stat= | grep -c '^T'")).output.trim();
+      if (stopped === "0") break;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    assert.equal(stopped, "0", "the interrupt ended the stopped command");
+  });
+
+  test("text from the sandbox in an error is cut", async () => {
+    const restore = await hostile(
+      "realpath",
+      '[[ $1 == --version ]] && echo "GNU coreutils" && exit; head -c 10000 /dev/zero | tr "\\0" a',
+    );
+    try {
+      const { error } = await measure(() => backend.readWorkspaceFile("r.txt"));
+      assert.match(error.message, /outside \/workspace: it resolves to a+ \(cut\)\. Only/);
+      assert.ok(error.message.length < 1200, `the error has ${error.message.length} characters`);
+    } finally {
+      await restore();
+    }
+  });
+
+  test("many parallel calls of 4 MiB from eval code keep the host memory bounded", async () => {
+    const { sandbox } = sandboxBinding(backend);
+    const signal = new AbortController().signal;
+    await sandbox.writeFile({ path: "big.txt", content: "x".repeat(LIMIT) }, signal);
+    const content = "y".repeat(LIMIT);
+    const calls = {
+      "255 reads": () =>
+        Array.from({ length: 255 }, () =>
+          sandbox.readFile({ path: "big.txt" }, signal).then((text) => text.length),
+        ),
+      "100 writes": () =>
+        Array.from({ length: 100 }, (_, i) =>
+          sandbox.writeFile({ path: `many/${i}.txt`, content }, signal).then(({ bytes }) => bytes),
+        ),
+    };
+    for (const [name, start] of Object.entries(calls)) {
+      const base = process.memoryUsage().rss;
+      let peak = base;
+      const timer = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 5);
+      try {
+        const sizes = await Promise.all(start());
+        assert.ok(
+          sizes.every((size) => size === LIMIT),
+          name,
+        );
+      } finally {
+        clearInterval(timer);
+      }
+      const growth = peak - base;
+      assert.ok(growth < MAX_PARALLEL_GROWTH_BYTES, `${name}: the memory grew ${growth} bytes`);
+    }
   });
 });

@@ -94,7 +94,10 @@ trap 'exit 1' TERM INT HUP
 ) || say "error the file cannot be written"
 size=$(stat -c %s -- "$temporary") || say "error the file cannot be checked"
 ((size <= MH_LIMIT)) || say "error the uploaded content is larger than the limit"
-[[ -f $name ]] && chmod --reference="$name" -- "$temporary"
+if [[ -f $name ]]; then
+  chown --reference="$name" -- "$temporary"
+  chmod --reference="$name" -- "$temporary"
+fi
 mv -T -- "$temporary" "$name" || say "error the file cannot be replaced"
 temporary=
 say "inside ok $real"
