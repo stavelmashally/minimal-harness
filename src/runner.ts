@@ -81,16 +81,23 @@ const messageOf = (error: unknown): string =>
 const outcomeOf = (error: unknown): RunOutcome =>
   isModelCallLimitError(error) ? "stopped_at_limit" : "failed";
 
+/**
+ * An idle connection that Postgres closes emits `error` on the pool. Without a listener it
+ * crashes the process. The pool drops that connection, and a query that needs Postgres and
+ * cannot reach it fails.
+ */
+function openPool(databaseUrl: string): pg.Pool {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  pool.on("error", () => undefined);
+  return pool;
+}
+
 export async function* run(
   config: Config,
   prompt: string,
   continuing?: ThreadId,
 ): AsyncGenerator<RunEvent> {
-  const pool = new pg.Pool({ connectionString: config.databaseUrl });
-  // An idle connection that Postgres closes emits `error` on the pool. Without a listener it
-  // crashes the process. The pool drops that connection, and a query that needs Postgres
-  // and cannot reach it fails the run.
-  pool.on("error", () => undefined);
+  const pool = openPool(config.databaseUrl);
   const checkpointer = new PostgresSaver(pool);
   let codeRuntime: CodeRuntime | undefined;
   let gateway: ToolGateway | undefined;
@@ -165,7 +172,7 @@ export async function* run(
 
 /** Destroy the sandbox of a thread and mark the thread as ended. A second call does nothing. */
 export async function endThread(config: Config, threadId: ThreadId): Promise<void> {
-  const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  const pool = openPool(config.databaseUrl);
   try {
     await setupSchema(pool, new PostgresSaver(pool));
     const threads = new ThreadStore(pool);
