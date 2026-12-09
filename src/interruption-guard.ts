@@ -44,6 +44,10 @@ export class IntentRecords {
     );
     return rowCount === 1;
   }
+
+  async deleteThread(threadId: string): Promise<void> {
+    await this.pool.query("delete from tool_call_intents where thread_id = $1", [threadId]);
+  }
 }
 
 /** The tool error for an interrupted call of one guarded tool. */

@@ -105,6 +105,10 @@ export class CallRecords {
     return rows;
   }
 
+  async deleteThread(threadId: string): Promise<void> {
+    await this.pool.query("delete from gateway_calls where thread_id = $1", [threadId]);
+  }
+
   async end(callId: string, state: CallEnd): Promise<void> {
     await this.pool.query(
       "update gateway_calls set state = $2, ended_at = now() where call_id = $1",

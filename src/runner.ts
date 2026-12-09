@@ -244,7 +244,10 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
   }
 }
 
-/** Destroy the sandbox of a thread and mark the thread as ended. A second call does nothing. */
+/**
+ * Destroy the sandbox of a thread, delete its intent records and call records, and mark the
+ * thread as ended. A second call does nothing.
+ */
 export async function endThread(config: Config, threadId: ThreadId): Promise<void> {
   const pool = openPool(config.databaseUrl);
   let lock: RunLock | undefined;
@@ -258,6 +261,8 @@ export async function endThread(config: Config, threadId: ThreadId): Promise<voi
     lock = await RunLock.tryAcquire(config.databaseUrl, threadId);
     if (lock === undefined) throw busyError(threadId);
     await destroySandbox(config.sandbox, thread.sandboxId);
+    await new IntentRecords(pool).deleteThread(threadId);
+    await new CallRecords(pool).deleteThread(threadId);
     await threads.markEnded(threadId);
   } finally {
     await lock?.release();

@@ -111,6 +111,11 @@ describe("eval code that the harness stopped in is not run again (kill test 4)",
       ]);
       assert.match(result.text, /^3\. docs\.slow: .+ Started \S+Z, no end recorded\.$/m);
       assert.match(result.text, /^1\. docs\.echo: completed\. Started \S+Z, ended \S+Z\.$/m);
+
+      const ended = await runCli(["end", threadId], HANG_LIMIT);
+      assert.equal(ended.exitCode, 0, ended.stderr);
+      assert.equal(await rowsOf("tool_call_intents", threadId), 0);
+      assert.equal(await rowsOf("gateway_calls", threadId), 0);
     });
   });
 
