@@ -431,6 +431,7 @@ describe("gateway tools in eval code", () => {
     await bad({ name: "describe" }, /toolServers\.0\.name: is a reserved name/);
     await bad({ token: "secret" }, /toolServers\.0\.token is not a setting/);
     await bad({ url: "ftp://example.com" }, /toolServers\.0\.url/);
+    await bad({ url: "not a url" }, /toolServers\.0\.url: Invalid URL/);
     await bad({ description: "two\nlines" }, /toolServers\.0\.description: must be one line/);
     await bad({ tokenEnv: undefined }, /toolServers\.0\.tokenEnv/);
     await bad(

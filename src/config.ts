@@ -24,8 +24,9 @@ const toolServerSchema = z.strictObject({
     .min(1)
     .refine((text) => !/[\r\n]/.test(text), "must be one line"),
   url: z.url({ protocol: /^https?$/ }).refine((url) => {
-    const { username, password } = new URL(url);
-    return username === "" && password === "";
+    // Zod runs this check also when the value is not a URL. That case has its own issue.
+    const parsed = URL.parse(url);
+    return parsed === null || (parsed.username === "" && parsed.password === "");
   }, "must not hold a user name or password. Put the token in the variable that tokenEnv names"),
   // The name of the variable that holds the token. The token itself never goes in the file.
   tokenEnv: identifier,
