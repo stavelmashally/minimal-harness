@@ -48,6 +48,19 @@ export class CallRecords {
         ended_at timestamptz,
         state text not null check (state in ('started', 'succeeded', 'failed', 'unknown'))
       )`);
+    // A table from before the state `unknown` keeps its old CHECK through `if not exists`.
+    await this.pool.query(`
+      do $$ begin
+        if not exists (
+          select from pg_constraint
+          where conrelid = 'gateway_calls'::regclass and conname = 'gateway_calls_state_check'
+            and pg_get_constraintdef(oid) like '%unknown%'
+        ) then
+          alter table gateway_calls drop constraint if exists gateway_calls_state_check;
+          alter table gateway_calls add constraint gateway_calls_state_check
+            check (state in ('started', 'succeeded', 'failed', 'unknown'));
+        end if;
+      end $$`);
     await this.pool.query(
       "create index if not exists gateway_calls_by_eval on gateway_calls (thread_id, tool_call_id)",
     );

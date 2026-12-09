@@ -401,6 +401,68 @@ describe("a hostile tool server", () => {
   });
 });
 
+describe("call records in a table from before the state unknown", () => {
+  const schema = `old_${randomUUID().replaceAll("-", "")}`;
+  // The same database, with a search path that finds only the scratch schema.
+  const oldPool = new pg.Pool({
+    connectionString: serviceEnv.DATABASE_URL,
+    options: `-c search_path=${schema}`,
+  });
+
+  before(async () => {
+    await oldPool.query(`create schema ${schema}`);
+    await oldPool.query(`
+      create table gateway_calls (
+        call_id uuid primary key,
+        thread_id text not null,
+        tool_call_id text not null,
+        server text not null,
+        tool text not null,
+        started_at timestamptz not null default now(),
+        ended_at timestamptz,
+        state text not null check (state in ('started', 'succeeded', 'failed'))
+      )`);
+  });
+
+  after(async () => {
+    await oldPool.query(`drop schema ${schema} cascade`);
+    await oldPool.end();
+  });
+
+  test("a failed write of the end is logged once, and the setup brings the table to the present shape", async (t) => {
+    const logged = t.mock.method(console, "error", () => undefined);
+    const records = new CallRecords(oldPool);
+    const gateway = createToolGateway({
+      servers: [serverConfig()],
+      env: { GATEWAY_TEST_TOKEN: TOKEN },
+      records,
+    });
+    const signal = () => AbortSignal.timeout(300);
+    try {
+      for (const _ of [1, 2]) {
+        await assert.rejects(gateway.call("docs", "slow", { ms: 5000 }, newContext(), signal()));
+      }
+    } finally {
+      await gateway.close();
+    }
+    assert.equal(logged.mock.callCount(), 1, "the first failed write is logged, and only once");
+    assert.match(
+      String(logged.mock.calls[0]!.arguments[0]),
+      /could not write how a tool call ended/,
+    );
+
+    await records.setup();
+    await records.setup();
+    const callId = randomUUID();
+    await records.start({ callId, ...newContext(), server: "docs", tool: "slow" });
+    await records.end(callId, "unknown");
+    const { rows } = await oldPool.query("select state from gateway_calls where call_id = $1", [
+      callId,
+    ]);
+    assert.deepEqual(rows, [{ state: "unknown" }]);
+  });
+});
+
 describe("the scrubber", () => {
   test("a token that holds another token leaves no tail behind", async () => {
     const long = `${TOKEN}-IJKLMNOP`;

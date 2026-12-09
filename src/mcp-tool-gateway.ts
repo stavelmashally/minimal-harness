@@ -104,6 +104,7 @@ export class McpToolGateway implements ToolGateway {
   private readonly inFlight = new Set<Promise<unknown>>();
   private readonly checker = new ArgumentChecker(CHECK_TIMEOUT_MS);
   private readonly secrets: RegExp | undefined;
+  private endWriteFailed = false;
 
   constructor(options: McpToolGatewayOptions) {
     this.env = options.env;
@@ -269,8 +270,17 @@ export class McpToolGateway implements ToolGateway {
       throw this.failure(state, error, signal, state.config.timeoutSeconds);
     } finally {
       // If this write fails, the row stays `started`: the safe reading, since the call went out.
-      await this.records.end(callId, end).catch(() => undefined);
+      await this.records.end(callId, end).catch((error: unknown) => this.endWriteFailure(error));
     }
+  }
+
+  /** Log the first failed write of a call end. One failure tells the operator enough. */
+  private endWriteFailure(error: unknown): void {
+    if (this.endWriteFailed) return;
+    this.endWriteFailed = true;
+    console.error(
+      `The tool gateway could not write how a tool call ended, so its call record stays started. ${causeText(error)}`,
+    );
   }
 
   private async checkArguments(
