@@ -519,8 +519,10 @@ describe("call records", () => {
         () => watched.toolCalls().some((call) => call.tool === "slow"),
         () => ended && `The CLI ended before the call arrived.\n${ended.stdout}\n${ended.stderr}`,
       );
+      // The run lock connection stays: losing it ends the run on purpose (`src/run-state.ts`).
       const { rowCount } = await pool.query(
-        "select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1",
+        `select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1
+         and pid not in (select pid from pg_locks where locktype = 'advisory')`,
         [appName],
       );
       assert.ok(rowCount && rowCount > 0, "the CLI had connections to close");
