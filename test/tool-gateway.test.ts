@@ -752,6 +752,38 @@ describe("the scrubber", () => {
     }
   });
 
+  test("a token is cut in the JSON string form of each common encoder", async () => {
+    const mark = randomUUID();
+    const token = `t/<k>&\u00e9${mark}`;
+    const other = await startTestToolServer({ token });
+    const gateway = gatewayFor(serverConfig({ url: other.url }), token);
+    const escapeUnits = (pattern: RegExp, upper: boolean) =>
+      token.replace(pattern, (unit) => {
+        const hex = unit.charCodeAt(0).toString(16).padStart(4, "0");
+        return `\\u${upper ? hex.toUpperCase() : hex}`;
+      });
+    const echoes = [
+      token.replaceAll("/", "\\/"),
+      escapeUnits(/[^\x20-\x7e]/g, false),
+      escapeUnits(/[^\x20-\x7e]/g, true),
+      escapeUnits(/[<>&]/g, false),
+      escapeUnits(/[<>&]/g, true),
+      escapeUnits(/[^]/g, false),
+    ];
+    try {
+      for (const echo of echoes) {
+        assert.equal(
+          await gateway.call("docs", "echo", { text: `{"k":"${echo}"}` }, newContext(), never),
+          'echo: {"k":"[redacted]"}',
+          echo,
+        );
+      }
+    } finally {
+      await gateway.close();
+      await other.close();
+    }
+  });
+
   test("a connect error never shows the query string of the server URL", async () => {
     const http = createServer((request, response) => {
       response.writeHead(500);
