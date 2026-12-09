@@ -12,6 +12,9 @@ export const waitSeconds = (yieldSeconds: number): number =>
 
 export async function installCommandHelper(sandbox: Sandbox, yieldSeconds: number): Promise<void> {
   const source = await readFile(new URL("./command-helper.sh", import.meta.url), "utf8");
-  const script = source.replace("__WAIT_SECONDS__", String(waitSeconds(yieldSeconds)));
+  const script = source.replace(
+    "__WAIT_MS__",
+    String(Math.round(waitSeconds(yieldSeconds) * 1000)),
+  );
   await sandbox.files.writeFiles([{ path: HELPER_PATH, data: script, mode: HELPER_MODE }]);
 }

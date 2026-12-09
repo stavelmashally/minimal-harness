@@ -63,7 +63,7 @@ docker compose run --rm harness resume 2e77078e-d386-4cca-beba-57f1eea23720
 
 The run continues from the last completed step. A model call that did not finish is made again. A model call or a command that finished is not done again. The CLI prints only what happens after the resume.
 
-A resumed run is a run like any other. It checks the services, it renews the sandbox, it sends its own trace with the same thread ID, and the limit of model calls counts the interrupted run and its continuation together. If the sandbox was lost while the harness was down, the harness creates a new one and tells the model that the workspace is reset.
+A resumed run is a run like any other. It checks the services, it renews the sandbox, it sends its own trace with the same thread ID, and the limit of model calls counts the interrupted run and its continuation together. A background command continues in the sandbox while the harness is down, and the model follows it after the resume. The sandbox expires one lifetime (`sandbox.lifetimeSeconds`) after its last renewal, at the start or the end of a run. A crash skips the renewal at the end, so resume within one lifetime of the start of the stopped run to keep the sandbox. If the sandbox was lost while the harness was down, the harness creates a new one and tells the model that the workspace is reset and that the background commands of the lost sandbox are gone.
 
 A thread is in one of three run states:
 
@@ -187,6 +187,8 @@ A command that ends within the yield window returns its output and exit code. Th
 A command that is still running at the end of the window continues in the background. `execute` returns its command ID, the output so far and a log file in the sandbox. The log file holds all output of the command. It stays in the sandbox if the harness stops.
 
 The model follows a background command through `execute`, with `bgcmd` in the sandbox: `bgcmd wait <id>`, `bgcmd output <id>` and `bgcmd kill <id>`. A wait ends within the yield window. Output over 24,000 characters is cut in the middle, and the log file has all of it.
+
+A background command does not need the harness process. If the harness stops, the command continues and writes to its log file. After `resume`, the model follows the command with `bgcmd` and gets all of its output and its exit code, also when the command ended while the harness was down. `bgcmd list` shows the ID, the start time and the state of each command in the sandbox. execd, the command service in the sandbox, keeps the state and the log of a command for 24 hours after the command ends.
 
 ### Telemetry
 

@@ -452,7 +452,7 @@ export type AcquiredSandbox =
   | { kind: "replaced"; backend: SandboxBackend };
 
 /** Tell the model that a new sandbox replaced the old one. */
-export const WORKSPACE_RESET_NOTICE = `Notice from the harness: the sandbox of this thread was lost, and a new sandbox replaced it. The workspace is reset. The files and the programs from your earlier runs are gone, even if the earlier messages mention them.`;
+export const WORKSPACE_RESET_NOTICE = `Notice from the harness: the sandbox of this thread was lost, and a new sandbox replaced it. The workspace is reset. The files and the programs from your earlier runs are gone, even if the earlier messages mention them. The background commands of the lost sandbox stopped, and their command IDs and log files are gone.`;
 
 /** Find the sandbox of a thread. A thread with no sandbox gets a new one. A lost sandbox is replaced. */
 export async function acquireSandbox(
