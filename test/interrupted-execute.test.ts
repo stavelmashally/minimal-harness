@@ -220,6 +220,49 @@ describe("no automatic second attempt of execute", () => {
     });
   });
 
+  test("a start whose event stream ends before the command ID: the model is told that the command possibly started, and it is not run again", async () => {
+    await withProxy(async (proxy) => {
+      const command = countEffect("counter.txt");
+      const script: Script = [step(command), { text: "Seen." }];
+      void proxy.cut(commandStart(command), 0);
+
+      const result = await runCli(["run", "work"], {
+        script,
+        env: proxy.env,
+        yieldSeconds: YIELD_SECONDS,
+        ...HANG_LIMIT,
+      });
+
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.match(result.stdout, /^execute failed: The command possibly started/m);
+      assert.match(result.stdout, /^Seen\.$/m);
+      assert.equal(proxy.requests().filter(commandStart(command)).length, 1, "one start");
+      assert.ok(result.threadId);
+      assert.equal(await effectCount(result.threadId, "counter.txt"), 1);
+    });
+  });
+
+  test("a start whose event stream ends after the command ID: the command is followed by its ID", async () => {
+    await withProxy(async (proxy) => {
+      const command = `${countEffect("counter.txt")}; echo counted`;
+      const script: Script = [step(command), { text: "Seen." }];
+      void proxy.cut(commandStart(command), 1);
+
+      const result = await runCli(["run", "work"], {
+        script,
+        env: proxy.env,
+        yieldSeconds: YIELD_SECONDS,
+        ...HANG_LIMIT,
+      });
+
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.match(result.stdout, /^counted\n\n\[Command succeeded with exit code 0\]$/m);
+      assert.equal(proxy.requests().filter(commandStart(command)).length, 1, "one start");
+      assert.ok(result.threadId);
+      assert.equal(await effectCount(result.threadId, "counter.txt"), 1);
+    });
+  });
+
   test("a failed write of the intent record gives the model an error that says the command did not run, and the run continues", async () => {
     const database = await createFreshDatabase();
     try {
