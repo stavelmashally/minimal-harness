@@ -143,7 +143,7 @@ describe("eval", () => {
     assert.equal(result.exitCode, 0, result.stderr);
     assert.match(
       result.stdout,
-      /^\{"fetch":"undefined","xhr":"undefined","webSocket":"undefined","process":"undefined","env":"none","require":"undefined","tools":"undefined","timers":"undefined"\}$/m,
+      /^\{"fetch":"undefined","xhr":"undefined","webSocket":"undefined","process":"undefined","env":"none","require":"undefined","tools":"object","timers":"undefined"\}$/m,
     );
     assert.match(result.stdout, /could not load module/);
     assert.match(result.stdout, /^ReferenceError: .*process/m);

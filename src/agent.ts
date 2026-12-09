@@ -19,6 +19,8 @@ import {
   WORKSPACE_RESET_NOTICE,
   type SandboxBackend,
 } from "./sandbox.ts";
+import type { ToolServerSummary } from "./tool-gateway.ts";
+import { toolServersPrompt } from "./tools-binding.ts";
 
 const HIDDEN_TOOLS = [
   "ls",
@@ -59,6 +61,7 @@ export function buildAgent(options: {
   checkpointer: BaseCheckpointSaver;
   codeRuntime: CodeRuntime;
   limits: Config["limits"];
+  toolServers: readonly ToolServerSummary[];
 }) {
   registerHarnessProfile(options.model.profileKey, {
     excludedTools: HIDDEN_TOOLS,
@@ -85,7 +88,13 @@ export function buildAgent(options: {
       modelCallLimitMiddleware({ runLimit: options.limits.maxModelCalls, exitBehavior: "error" }),
       workspaceResetMiddleware,
     ],
-    systemPrompt: `${SYSTEM_PROMPT} ${yieldPrompt(options.yieldSeconds)}`,
+    systemPrompt: [
+      SYSTEM_PROMPT,
+      yieldPrompt(options.yieldSeconds),
+      toolServersPrompt(options.toolServers),
+    ]
+      .filter((part) => part !== "")
+      .join(" "),
     tools: [options.codeRuntime.evalTool],
   });
 }
@@ -144,6 +153,7 @@ export const buildStateReader = (options: {
     ...options,
     backend: undefined as unknown as SandboxBackend,
     yieldSeconds: 0,
+    toolServers: [],
   });
 
 /** The error that the model-call limit middleware throws. The package does not export the class. */

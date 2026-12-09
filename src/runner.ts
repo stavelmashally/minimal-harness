@@ -8,7 +8,9 @@ import {
   saveWorkspaceReset,
 } from "./agent.ts";
 import type { Config } from "./config.ts";
+import { CallRecords } from "./call-records.ts";
 import { CodeRuntime } from "./code-runtime.ts";
+import { createToolGateway } from "./mcp-tool-gateway.ts";
 import { createModel } from "./model.ts";
 import {
   acquireSandbox,
@@ -20,6 +22,8 @@ import { busyError, claimThread, RunLock } from "./run-state.ts";
 import { sandboxBinding } from "./sandbox-binding.ts";
 import { startRunTrace } from "./telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
+import type { ToolGateway } from "./tool-gateway.ts";
+import { toolsBinding } from "./tools-binding.ts";
 import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 
 /**
@@ -83,6 +87,17 @@ const messageOf = (error: unknown): string =>
 const outcomeOf = (error: unknown): RunOutcome =>
   isModelCallLimitError(error) ? "stopped_at_limit" : "failed";
 
+/**
+ * An idle connection that Postgres closes emits `error` on the pool. Without a listener it
+ * crashes the process. The pool drops that connection, and a query that needs Postgres and
+ * cannot reach it fails.
+ */
+function openPool(databaseUrl: string): pg.Pool {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  pool.on("error", () => undefined);
+  return pool;
+}
+
 /** What the operator asked for: a new run on a new or an existing thread, or the continuation of an interrupted run. */
 type Intent =
   | { readonly kind: "new"; readonly prompt: string; readonly threadId?: ThreadId }
@@ -104,9 +119,10 @@ export const resume = (config: Config, threadId: ThreadId): AsyncGenerator<RunEv
   drive(config, { kind: "resume", threadId });
 
 async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> {
-  const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  const pool = openPool(config.databaseUrl);
   const checkpointer = new PostgresSaver(pool);
   let codeRuntime: CodeRuntime | undefined;
+  let gateway: ToolGateway | undefined;
   let lock: RunLock | undefined;
   try {
     await setupSchema(pool, checkpointer);
@@ -114,11 +130,10 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     const thread =
       intent.threadId === undefined ? undefined : await threads.findOpen(intent.threadId);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
-
+    // The reader runs no code, so its code runtime has no bindings and never starts a worker.
     const reader = buildStateReader({
       model: createModel(config.model),
       checkpointer,
-      // The reader runs no code. The code runtime of the run needs the sandbox, which comes later.
       codeRuntime: new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds }),
       limits: config.limits,
     });
@@ -139,6 +154,11 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
 
     yield { type: "run_started", threadId };
     const runTrace = startRunTrace(threadId);
+    gateway = createToolGateway({
+      servers: config.toolServers,
+      env: process.env,
+      records: new CallRecords(pool),
+    });
 
     let backend: SandboxBackend | undefined;
     let outcome: RunOutcome = "completed";
@@ -149,7 +169,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       backend = acquired.backend;
       codeRuntime = new CodeRuntime({
         limitSeconds: config.limits.evalTimeoutSeconds,
-        bindings: { ...sandboxBinding(backend) },
+        bindings: { tools: toolsBinding(gateway), ...sandboxBinding(backend) },
       });
       const agent = buildAgent({
         model: createModel(config.model),
@@ -158,6 +178,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         checkpointer,
         codeRuntime,
         limits: config.limits,
+        toolServers: gateway.servers(),
       });
       const graphConfig = { configurable: { thread_id: threadId } };
       if (acquired.kind === "created") await threads.bind(threadId, backend.id);
@@ -206,6 +227,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
   } finally {
     codeRuntime?.dispose();
+    await gateway?.close();
     await lock?.release();
     await pool.end();
   }
@@ -213,7 +235,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
 
 /** Destroy the sandbox of a thread and mark the thread as ended. A second call does nothing. */
 export async function endThread(config: Config, threadId: ThreadId): Promise<void> {
-  const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  const pool = openPool(config.databaseUrl);
   let lock: RunLock | undefined;
   try {
     await setupSchema(pool, new PostgresSaver(pool));

@@ -112,7 +112,38 @@ Before a run starts, the CLI checks Postgres, OpenSandbox (with `OPENSANDBOX_API
 
 `eval` runs JavaScript that the model wrote in an isolated QuickJS runtime. The runtime lives in a worker thread of the harness process, so code that hangs or crashes cannot stop the harness. The CLI prints the code after `js>` and the result on the next lines. Only the value that the code returns goes back to the model, cut at 20,000 characters. A thrown value goes back as a tool error, and the run continues. `console` methods do nothing.
 
-Variables last for one run. The code has no network, no host files, no host process and no environment variables. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, at most 86400, wall-clock time) is stopped with a tool error. If the code runtime stops for another reason (for example out of memory), the call also gets a tool error. In both cases the variables of the run are lost, and the next `eval` call starts a new code runtime. Calls run one at a time.
+Variables last for one run. The code has no network, no host files, no host process and no environment variables. It reaches external services only through `tools`, see below. A call that runs longer than `limits.evalTimeoutSeconds` (default 60, at most 86400, wall-clock time) is stopped with a tool error. If the code runtime stops for another reason (for example out of memory), the call also gets a tool error. In both cases the variables of the run are lost, and the next `eval` call starts a new code runtime. Calls run one at a time.
+
+### Tool servers
+
+Eval code reaches external services through the tool gateway. The gateway is part of the harness process. It holds the credentials, so neither the model, nor the eval code, nor the sandbox sees them. The model sees no tool definitions. It sees a list of the tool server names, with one line each, in its instructions. In eval code it calls `tools.<server>.<tool>(args)`, and `tools.describe("<server>")` or `tools.describe("<server>", "<tool>")` returns the typed signatures.
+
+List the tool servers in `harness.config.ts`:
+
+```ts
+toolServers: [
+  {
+    name: "slack", // a valid identifier, the name in `tools.slack`
+    description: "Read and post Slack messages.", // one line, goes in the instructions
+    url: "http://host.docker.internal:8080/mcp", // a streamable-HTTP MCP server
+    tokenEnv: "SLACK_MCP_TOKEN", // the NAME of the variable that holds the bearer token
+    tools: ["list_channels", "post_message"], // the allowlist
+    timeoutSeconds: 30, // optional, the limit for one call
+  },
+],
+```
+
+- Version 1 supports the streamable-HTTP transport and a static bearer token only. There is no stdio transport and no OAuth.
+- The token comes from the environment variable that `tokenEnv` names. The config file never holds the token, and a `token` key is a configuration error. A `url` with a user name or password is also a configuration error. A token must have at least 16 characters. Set the variable in `.env`. The Compose harness service reads `.env`.
+- A server with an empty or missing `tools` list exposes nothing. A tool that is not on the list is not in `tools`, and the gateway refuses a call to it again on each call. Argument checks work the same way: the gateway validates the arguments against the input schema of the tool before the call, and a bad call gives an error in the eval code and sends nothing to the tool server. The check runs in a worker thread. A check that runs longer than 2 seconds (for example a schema `pattern` that backtracks) stops, and the call fails without a request. The time that a check waits behind other checks does not count, so the checks after a slow one still pass.
+- The gateway connects to a tool server on its first use. A tool server that is down, too slow (`timeoutSeconds`) or without a token gives an error in the eval code, and the run continues. The eval time limit stops a call that is still pending.
+- A tool returns its structured result (`structuredContent`) when the server sends one, and its text otherwise. The gateway does not check a result against the output schema of the tool: the result goes to eval code as data, and eval code trusts it no more than the tool server. So no schema of a tool server runs on the harness thread. A tool error is an error in the eval code. A response larger than 4 MiB is an error, and the gateway closes the connection. A result nested deeper than 512 levels is a tool error. A token in an error or a result is cut to `[redacted]`, also as base64, hex or URL-encoded text. The query string of a server `url` is cut the same way.
+- `tools.describe` shows a schema that is too large (more than 10,000 schema nodes after `$ref` expansion, or a type longer than 20,000 characters) as `unknown`. The gateway still checks the arguments against the full schema.
+- At most 16 gateway calls run at once. The others wait, and the eval time limit also stops a call that waits. A result costs the harness several MB of memory while the gateway reads it, so the bound keeps the memory of many parallel calls flat.
+- One eval call can make 1000 calls in total, over `tools` and the `sandbox` binding. The next call fails with an error. The limit is `MAX_HOST_CALLS_PER_EVAL` in `src/code-runtime-protocol.ts`.
+- Each call that may reach the tool server has one row in the Postgres table `gateway_calls`: `call_id`, `thread_id`, `tool_call_id` (the `eval` call that made it), `server`, `tool`, `started_at`, `ended_at` and `state`. The row is written as `started` before the request goes out. Then the state becomes `succeeded` (the tool server answered with a result), `failed` (the tool server answered with an error: a JSON-RPC error or a result with `isError: true`), or `unknown` (any other end after the request went out: the eval time limit, `timeoutSeconds`, a lost connection, a malformed result or a response over 4 MiB). An HTTP error status (for example 500) also gives `unknown`, even when its body holds a JSON-RPC error. A row that is `started` or `unknown` is a call that may have reached the tool server and had an effect. No row means that the call did not go out (not permitted, bad arguments, server down). The opposite is not always true: a call that the eval time limit stops just before the send can have an `unknown` row and no request. The row holds no argument, result or credential.
+
+The harness container reaches a tool server on the host at `host.docker.internal`, which the Compose file gives it. A tool server in a Docker network needs the harness service on the same network.
 
 #### The sandbox binding
 
@@ -163,13 +194,15 @@ Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: t
 
 ### Configuration
 
-`harness.config.ts` sets the model, the sandbox image, the yield window and the limits (`maxModelCalls` and `evalTimeoutSeconds`). If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
+`harness.config.ts` sets the model, the sandbox image, the yield window, the limits (`maxModelCalls` and `evalTimeoutSeconds`) and the tool servers. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
 
 ## Security notes
 
 - The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
 - In version 1 a sandbox has open outbound network access.
 - The secrets are random values that `scripts/setup.sh` generates on each machine. No secret is in the repository. Compose does not start without them.
+- The tool gateway cuts each token out of the text that eval code gets, also as base64, hex and URL-encoded text. It cannot find a token that a tool server splits into parts or encodes in another way, so a hostile tool server can still leak its own token to eval code. Give each tool server a token that grants only what that server needs.
+- The tool gateway answers no request of a tool server (`ping`, `roots/list`, `sampling/createMessage` and others) and opens no stream outside a call, so no message of a tool server can hold the harness thread.
 - The services publish their host ports on `127.0.0.1` only. The sandbox ports use `127.0.0.1` on Docker Desktop. On Linux they use the Docker bridge gateway (`SANDBOX_PUBLISH_HOST`, set by the script). Do not expose these ports to a network.
 
 ### Stop

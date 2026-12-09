@@ -94,6 +94,11 @@ services:
   harness:
     build: .
     profiles: ["cli"]
+    # The tokens of the tool servers: each `tokenEnv` in harness.config.ts names a variable here.
+    env_file: .env
+    # A tool server that runs on the host is at http://host.docker.internal:<port>.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres: { condition: service_healthy }
       opensandbox: { condition: service_healthy }

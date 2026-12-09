@@ -6,6 +6,42 @@ import { scriptSchema, type Script } from "./scripted-model.ts";
 
 // Strict at every level: a typo such as `limits.maxModelCall` must be an error, because a
 // default fills the setting that the operator meant to change.
+const identifier = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be a valid identifier");
+
+// The binding tree names each tool server, so a name must not collide with `tools.describe`.
+const RESERVED_SERVER_NAMES = ["describe", "__proto__"];
+
+/**
+ * The gateway cuts each token out of the text that eval code gets. A short token is also
+ * plain text: a token of "abc" would cut every "abc" out of each tool result.
+ */
+export const MIN_TOKEN_LENGTH = 16;
+
+const toolServerSchema = z.strictObject({
+  name: identifier.refine((name) => !RESERVED_SERVER_NAMES.includes(name), "is a reserved name"),
+  description: z
+    .string()
+    .min(1)
+    .refine((text) => !/[\r\n]/.test(text), "must be one line"),
+  url: z.url({ protocol: /^https?$/ }).refine((url) => {
+    // Zod runs this check also when the value is not a URL. That case has its own issue.
+    const parsed = URL.parse(url);
+    return parsed === null || (parsed.username === "" && parsed.password === "");
+  }, "must not hold a user name or password. Put the token in the variable that tokenEnv names"),
+  // The name of the variable that holds the token. The token itself never goes in the file.
+  tokenEnv: identifier,
+  // A server with no tools exposes nothing.
+  tools: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((name) => name !== "__proto__", "is a reserved name"),
+    )
+    .default([]),
+  timeoutSeconds: z.number().positive().max(86_400).default(30),
+});
+
 const fileConfigSchema = z.strictObject({
   model: z.discriminatedUnion("provider", [
     z.strictObject({ provider: z.literal("anthropic"), name: z.string().min(1) }),
@@ -24,6 +60,13 @@ const fileConfigSchema = z.strictObject({
     // A day is far above any sensible limit. setTimeout overflows at about 24.8 days.
     evalTimeoutSeconds: z.number().positive().max(86_400).default(60),
   }),
+  toolServers: z
+    .array(toolServerSchema)
+    .default([])
+    .refine(
+      (servers) => new Set(servers.map((server) => server.name)).size === servers.length,
+      "each tool server needs its own name",
+    ),
 });
 
 export type FileConfig = z.input<typeof fileConfigSchema>;
@@ -40,6 +83,8 @@ const envSchema = z.object({
 export type ModelConfig =
   | { provider: "anthropic"; name: string; apiKey: string | undefined }
   | { provider: "scripted"; script: Script };
+
+export type ToolServerConfig = z.output<typeof toolServerSchema>;
 
 export interface Config {
   readonly databaseUrl: string;
@@ -58,6 +103,8 @@ export interface Config {
     readonly retryBackoffMs: number;
     readonly evalTimeoutSeconds: number;
   };
+  /** The tool servers. Each one names the variable that holds its token, never the token. */
+  readonly toolServers: readonly ToolServerConfig[];
 }
 
 export class ConfigError extends Error {}
@@ -87,6 +134,15 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
   const file = parse(fileConfigSchema, imported.default, `The config file ${path}`);
   const secrets = parse(envSchema, env, "The environment");
 
+  for (const server of file.toolServers) {
+    const token = env[server.tokenEnv];
+    if (token && token.length < MIN_TOKEN_LENGTH) {
+      throw new ConfigError(
+        `The token in ${server.tokenEnv} is shorter than ${MIN_TOKEN_LENGTH} characters. The gateway hides each token in the text that eval code gets, so a short token would garble that text.`,
+      );
+    }
+  }
+
   const model = await resolveModel(file.model, secrets, dirname(path));
   return {
     databaseUrl: secrets.DATABASE_URL,
@@ -97,6 +153,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
       apiKey: secrets.OPENSANDBOX_API_KEY,
     },
     limits: file.limits,
+    toolServers: file.toolServers,
   };
 }
 
