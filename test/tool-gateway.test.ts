@@ -180,6 +180,41 @@ describe("the tool gateway", () => {
     assert.equal(server.toolCalls().length, calls + 1);
   });
 
+  test("calls that wait behind a slow check pass once the slow check is stopped", async () => {
+    const gateway = gatewayFor(serverConfig());
+    const context = newContext();
+    try {
+      const slow = gateway.call("docs", "match", { s: `${"a".repeat(33)}!` }, context, never);
+      const good = Array.from({ length: 20 }, () =>
+        gateway.call("docs", "match", { s: "aaa" }, context, never),
+      );
+      await assert.rejects(slow, isGatewayError("tool_error", /did not end within 2000 ms/));
+      assert.deepEqual(await Promise.all(good), Array(20).fill("matched"));
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test("a call stopped while it waits for its check leaves the queue", async () => {
+    const gateway = gatewayFor(serverConfig());
+    try {
+      const stop = new AbortController();
+      const slow = gateway.call("docs", "match", { s: `${"a".repeat(33)}!` }, newContext(), never);
+      const waiting = Array.from({ length: 5 }, () =>
+        gateway.call("docs", "match", { s: `${"a".repeat(33)}!` }, newContext(), stop.signal),
+      );
+      stop.abort();
+      for (const call of waiting) await assert.rejects(call, isGatewayError("aborted", /stopped/));
+      const ms = await timed(() => assert.rejects(slow));
+      const next = await timed(() =>
+        gateway.call("docs", "match", { s: "aaa" }, newContext(), never),
+      );
+      assert.ok(ms + next < 3000, `the next check waited ${Math.round(ms + next)} ms`);
+    } finally {
+      await gateway.close();
+    }
+  });
+
   test("the eval time limit stops a call while its arguments are checked", async () => {
     const gateway = gatewayFor(serverConfig());
     try {

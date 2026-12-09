@@ -27,44 +27,99 @@ export type CheckResult =
 
 export type CheckReply = { readonly id: number } & CheckResult;
 
+interface Job {
+  readonly key: string;
+  readonly schema: unknown;
+  readonly value: unknown;
+  readonly resolve: (result: CheckResult) => void;
+}
+
+/**
+ * The worker gets one check at a time, and the time limit starts when it gets the check. So a
+ * check that waits behind a slow one is not charged for the wait, and ending the thread ends
+ * only the check that ran too long.
+ */
 export class ArgumentChecker {
   private readonly limitMs: number;
   private worker: { thread: Worker; ready: Promise<void> } | undefined;
-  private readonly pending = new Map<number, (result: CheckResult) => void>();
+  private readonly queue: Job[] = [];
+  private running: { id: number; job: Job; timer?: NodeJS.Timeout } | undefined;
   private lastId = 0;
 
   constructor(limitMs: number) {
     this.limitMs = limitMs;
   }
 
-  async check(key: string, schema: unknown, value: unknown): Promise<CheckResult> {
-    const worker = (this.worker ??= this.start());
-    try {
-      await worker.ready;
-    } catch (error) {
-      return { kind: "stopped", reason: `The argument check did not start. ${String(error)}` };
-    }
-    const id = ++this.lastId;
+  /** A check that `signal` stops leaves the queue, or ends the thread if it is running. */
+  check(key: string, schema: unknown, value: unknown, signal: AbortSignal): Promise<CheckResult> {
     return new Promise((resolve) => {
-      const timer = setTimeout(
-        () => this.stop(worker.thread, `The argument check did not end within ${this.limitMs} ms.`),
-        this.limitMs,
-      );
-      this.pending.set(id, (result) => {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        resolve(result);
-      });
-      try {
-        worker.thread.postMessage({ id, key, schema, value } satisfies CheckRequest);
-      } catch (error) {
-        this.pending.get(id)?.({ kind: "stopped", reason: String(error) });
-      }
+      const stopped: CheckResult = { kind: "stopped", reason: "The call was stopped." };
+      if (signal.aborted) return resolve(stopped);
+      const onAbort = () => {
+        if (this.running?.job === job && this.worker) {
+          return this.stop(this.worker.thread, stopped.reason);
+        }
+        const index = this.queue.indexOf(job);
+        if (index !== -1) this.queue.splice(index, 1);
+        job.resolve(stopped);
+      };
+      const job: Job = {
+        key,
+        schema,
+        value,
+        resolve: (result) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(result);
+        },
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.queue.push(job);
+      this.next();
     });
   }
 
   close(): void {
-    if (this.worker) this.stop(this.worker.thread, "The tool gateway closed.");
+    const reason = "The tool gateway closed.";
+    for (const job of this.queue.splice(0)) job.resolve({ kind: "stopped", reason });
+    if (this.worker) this.stop(this.worker.thread, reason);
+  }
+
+  private next(): void {
+    const job = this.running === undefined ? this.queue.shift() : undefined;
+    if (job === undefined) return;
+    const worker = (this.worker ??= this.start());
+    const id = ++this.lastId;
+    this.running = { id, job };
+    worker.ready.then(
+      () => {
+        if (this.running?.id !== id) return;
+        this.running.timer = setTimeout(
+          () =>
+            this.stop(worker.thread, `The argument check did not end within ${this.limitMs} ms.`),
+          this.limitMs,
+        );
+        try {
+          worker.thread.postMessage({ id, key: job.key, schema: job.schema, value: job.value });
+        } catch (error) {
+          this.finish(id, { kind: "stopped", reason: String(error) });
+        }
+      },
+      (error: unknown) =>
+        this.finish(id, {
+          kind: "stopped",
+          reason: `The argument check did not start. ${String(error)}`,
+        }),
+    );
+  }
+
+  /** End the running check, then give the worker the next one. */
+  private finish(id: number, result: CheckResult): void {
+    const running = this.running;
+    if (running?.id !== id) return;
+    clearTimeout(running.timer);
+    this.running = undefined;
+    running.job.resolve(result);
+    this.next();
   }
 
   private start(): { thread: Worker; ready: Promise<void> } {
@@ -78,7 +133,8 @@ export class ArgumentChecker {
     const ready = new Promise<void>((resolve, reject) => {
       thread.on("message", (message: "ready" | CheckReply) => {
         if (message === "ready") return resolve();
-        this.pending.get(message.id)?.(message);
+        const { id, ...result } = message;
+        this.finish(id, result);
       });
       thread.on("error", (error: Error) =>
         this.stop(thread, `The argument check failed. ${error.message}`),
@@ -92,11 +148,11 @@ export class ArgumentChecker {
     return { thread, ready };
   }
 
-  /** End the thread and every check in it. The next check starts a new thread. */
+  /** End the thread and the check that runs in it. The next check starts a new thread. */
   private stop(thread: Worker, reason: string): void {
     if (this.worker?.thread !== thread) return;
     this.worker = undefined;
     void thread.terminate();
-    for (const finish of this.pending.values()) finish({ kind: "stopped", reason });
+    if (this.running) this.finish(this.running.id, { kind: "stopped", reason });
   }
 }

@@ -292,7 +292,7 @@ export class McpToolGateway implements ToolGateway {
   ): Promise<void> {
     const name = `tools.${state.config.name}.${tool}`;
     const result = await abortable(
-      this.checker.check(info.schemaKey, info.inputSchema, args),
+      this.checker.check(info.schemaKey, info.inputSchema, args, signal),
       signal,
     );
     switch (result.kind) {
