@@ -1,7 +1,12 @@
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { AIMessage, ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
-import { buildAgent, isModelCallLimitError } from "./agent.ts";
+import {
+  buildAgent,
+  buildStateReader,
+  isModelCallLimitError,
+  saveWorkspaceReset,
+} from "./agent.ts";
 import type { Config } from "./config.ts";
 import { CodeRuntime } from "./code-runtime.ts";
 import { createModel } from "./model.ts";
@@ -11,6 +16,7 @@ import {
   WORKSPACE_RESET_NOTICE,
   type SandboxBackend,
 } from "./sandbox.ts";
+import { busyError, claimThread, RunLock } from "./run-state.ts";
 import { startRunTrace } from "./telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
 import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
@@ -62,9 +68,8 @@ function* eventsOf(update: unknown): Generator<RunEvent> {
  * after a run that ends well. A run that stopped at the limit or failed would leave the
  * count behind, and the next run on the thread would stop at once. So each new run sets it.
  *
- * A resume (ticket #5) invokes the graph with no new input, to continue the run that stopped.
- * It must not use this function, so that the count carries over and the limit holds for the
- * whole run.
+ * A resume invokes the graph with no input, to continue the run that stopped. It must not use
+ * this function, so that the count carries over and the limit holds for the whole run.
  */
 const inputOfNewRun = (content: string) => ({
   messages: [{ role: "user", content }],
@@ -77,22 +82,62 @@ const messageOf = (error: unknown): string =>
 const outcomeOf = (error: unknown): RunOutcome =>
   isModelCallLimitError(error) ? "stopped_at_limit" : "failed";
 
-export async function* run(
+/** What the operator asked for: a new run on a new or an existing thread, or the continuation of an interrupted run. */
+type Intent =
+  | { readonly kind: "new"; readonly prompt: string; readonly threadId?: ThreadId }
+  | { readonly kind: "resume"; readonly threadId: ThreadId };
+
+export const run = (
   config: Config,
   prompt: string,
   continuing?: ThreadId,
-): AsyncGenerator<RunEvent> {
+): AsyncGenerator<RunEvent> =>
+  drive(config, {
+    kind: "new",
+    prompt,
+    ...(continuing === undefined ? {} : { threadId: continuing }),
+  });
+
+/** Continue the interrupted run of a thread. A thread with no interrupted run is left as it is. */
+export const resume = (config: Config, threadId: ThreadId): AsyncGenerator<RunEvent> =>
+  drive(config, { kind: "resume", threadId });
+
+async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> {
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   const checkpointer = new PostgresSaver(pool);
   let codeRuntime: CodeRuntime | undefined;
+  let lock: RunLock | undefined;
   try {
     await setupSchema(pool, checkpointer);
     const threads = new ThreadStore(pool);
-    const thread = continuing === undefined ? undefined : await threads.findOpen(continuing);
+    const thread =
+      intent.threadId === undefined ? undefined : await threads.findOpen(intent.threadId);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
+    codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
+
+    const reader = buildStateReader({
+      model: createModel(config.model),
+      checkpointer,
+      codeRuntime,
+      limits: config.limits,
+    });
+    const claim = await claimThread(config.databaseUrl, threadId, () =>
+      reader.getState({ configurable: { thread_id: threadId } }),
+    );
+    if (claim.state === "running") throw busyError(threadId);
+    lock = claim.lock;
+    if (claim.state === "interrupted" && intent.kind === "new") {
+      throw new UsageError(
+        `Thread ${threadId} has an interrupted run. Use \`resume ${threadId}\` to continue it, or \`end ${threadId}\` to give it up.`,
+      );
+    }
+    if (claim.state === "idle" && intent.kind === "resume") {
+      yield { type: "nothing_to_resume", threadId };
+      return;
+    }
+
     yield { type: "run_started", threadId };
     const runTrace = startRunTrace(threadId);
-    codeRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
 
     let backend: SandboxBackend | undefined;
     let outcome: RunOutcome = "completed";
@@ -101,12 +146,6 @@ export async function* run(
     try {
       const acquired = await acquireSandbox(config.sandbox, thread?.sandboxId);
       backend = acquired.backend;
-      if (acquired.kind === "created") await threads.bind(threadId, backend.id);
-      if (acquired.kind === "replaced") await threads.rebind(threadId, backend.id);
-      await backend.renew();
-
-      const input =
-        acquired.kind === "replaced" ? `${WORKSPACE_RESET_NOTICE}\n\n${prompt}` : prompt;
       const agent = buildAgent({
         model: createModel(config.model),
         backend,
@@ -115,9 +154,31 @@ export async function* run(
         codeRuntime,
         limits: config.limits,
       });
-      const updates = await agent.stream(inputOfNewRun(input), {
-        configurable: { thread_id: threadId },
+      const graphConfig = { configurable: { thread_id: threadId } };
+      if (acquired.kind === "created") await threads.bind(threadId, backend.id);
+      if (acquired.kind === "replaced") {
+        // A resume has no new user message to carry the notice, so the notice goes into the
+        // checkpoint first. The thread is rebound after that: a crash in between makes the
+        // next resume replace the sandbox again and save the same notice again.
+        if (intent.kind === "resume") await saveWorkspaceReset(agent, checkpointer, graphConfig);
+        await threads.rebind(threadId, backend.id);
+      }
+      await backend.renew();
+
+      const input =
+        intent.kind === "resume"
+          ? null
+          : inputOfNewRun(
+              acquired.kind === "replaced"
+                ? `${WORKSPACE_RESET_NOTICE}\n\n${intent.prompt}`
+                : intent.prompt,
+            );
+      const updates = await agent.stream(input, {
+        ...graphConfig,
         streamMode: "updates",
+        // The default saves the checkpoint of a step while the next step runs. A crash then
+        // loses the finished step, and a resume does it again.
+        durability: "sync",
         recursionLimit: Number.MAX_SAFE_INTEGER,
         callbacks: runTrace.callbacks,
       });
@@ -140,6 +201,7 @@ export async function* run(
     yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
   } finally {
     codeRuntime?.dispose();
+    await lock?.release();
     await pool.end();
   }
 }
@@ -147,15 +209,20 @@ export async function* run(
 /** Destroy the sandbox of a thread and mark the thread as ended. A second call does nothing. */
 export async function endThread(config: Config, threadId: ThreadId): Promise<void> {
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  let lock: RunLock | undefined;
   try {
     await setupSchema(pool, new PostgresSaver(pool));
     const threads = new ThreadStore(pool);
     const thread = await threads.find(threadId);
     if (thread === undefined) throw new UsageError(`Thread ${threadId} does not exist.`);
     if (thread.ended) return;
+    // An interrupted thread has no lock holder, so an operator can give up its run.
+    lock = await RunLock.tryAcquire(config.databaseUrl, threadId);
+    if (lock === undefined) throw busyError(threadId);
     await destroySandbox(config.sandbox, thread.sandboxId);
     await threads.markEnded(threadId);
   } finally {
+    await lock?.release();
     await pool.end();
   }
 }
