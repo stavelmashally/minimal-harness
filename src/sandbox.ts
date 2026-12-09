@@ -1,4 +1,9 @@
-import { ConnectionConfig, Sandbox, SandboxException } from "@alibaba-group/opensandbox";
+import {
+  ConnectionConfig,
+  DefaultAdapterFactory,
+  Sandbox,
+  SandboxException,
+} from "@alibaba-group/opensandbox";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -55,6 +60,10 @@ const STAGE_PREFIX = "/tmp/minimal-harness-";
 const FILE_COMMAND_SECONDS = 60;
 /** The verdict is a status and a real path, and a real path has at most 4096 bytes. */
 const VERDICT_BYTES = 16 * 1024;
+/** Text from the sandbox in an error is cut to this length. */
+const SANDBOX_TEXT_CHARS = 1000;
+/** The time limit of the cleanup after a call: stop its command and delete its files. */
+const CLEANUP_SECONDS = 10;
 const POLL_MS = { first: 10, most: 200 };
 
 type FileStatus = "ok" | "not_found" | "directory" | "not_directory" | "not_regular" | "too_large";
@@ -66,6 +75,9 @@ type FileVerdict =
 const failed = (path: string, why: string): WorkspaceFileError =>
   new WorkspaceFileError("failed", `${JSON.stringify(path)} failed: ${why}.`);
 
+const clip = (text: string): string =>
+  text.length > SANDBOX_TEXT_CHARS ? `${text.slice(0, SANDBOX_TEXT_CHARS)} (cut)` : text;
+
 /**
  * Split the output of workspace-file.sh into its verdict, which ends with a NUL byte, and the
  * bytes after it (the content of a read).
@@ -75,7 +87,7 @@ function parseAnswer(
   exitCode: number | null,
   path: string,
 ): { verdict: FileVerdict; content: Uint8Array } {
-  const end = output.indexOf(0);
+  const end = output.subarray(0, VERDICT_BYTES).indexOf(0);
   if (end < 0) {
     const hint =
       exitCode === 126 || exitCode === 127
@@ -86,7 +98,7 @@ function parseAnswer(
   const text = new TextDecoder().decode(output.subarray(0, end));
   const content = output.subarray(end + 1);
   const outside = /^outside ([\s\S]*)$/.exec(text);
-  if (outside) return { verdict: { kind: "outside", reason: outside[1]! }, content };
+  if (outside) return { verdict: { kind: "outside", reason: clip(outside[1]!) }, content };
   const inside =
     /^inside (ok|not_found|directory|not_directory|not_regular|too_large) ([\s\S]*)$/.exec(text);
   if (inside) {
@@ -94,7 +106,7 @@ function parseAnswer(
     return { verdict: { kind: "inside", realPath: inside[2]!, status }, content };
   }
   const fault = /^error ([\s\S]*)$/.exec(text);
-  throw failed(path, fault ? fault[1]! : "the sandbox gave an answer that is not a verdict");
+  throw failed(path, fault ? clip(fault[1]!) : "the sandbox gave an answer that is not a verdict");
 }
 
 const tooLarge = (realPath: string): WorkspaceFileError =>
@@ -129,26 +141,82 @@ function refusal(verdict: FileVerdict, path: string): WorkspaceFileError {
   }
 }
 
-/** Wait for a promise, or reject when the signal aborts. The promise keeps running. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    if (signal.aborted) return onAbort();
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
+type ExecdStackOptions = Parameters<DefaultAdapterFactory["createExecdStack"]>[0];
+type ExecdStack = ReturnType<DefaultAdapterFactory["createExecdStack"]>;
+
+/**
+ * The SDK takes no abort signal on its file calls, so a request to execd can stay open after the
+ * call ends, and an open request keeps the harness process alive. This factory keeps the options
+ * of the execd adapters of its sandbox, and makes adapters whose every request ends at a signal.
+ */
+class AbortableAdapterFactory extends DefaultAdapterFactory {
+  private execd: ExecdStackOptions | undefined;
+
+  override createExecdStack(opts: ExecdStackOptions): ExecdStack {
+    this.execd = opts;
+    return super.createExecdStack(opts);
+  }
+
+  /** The execd adapters of the sandbox, with every request aborted when `signal` aborts. */
+  execdUntil(signal: AbortSignal): ExecdStack {
+    if (!this.execd) throw new Error("The sandbox has no execd connection.");
+    const config = this.execd.connectionConfig;
+    const abortable =
+      (base: typeof fetch): typeof fetch =>
+      (input, init) => {
+        const own = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        return base(input, { ...init, signal: own ? AbortSignal.any([own, signal]) : signal });
+      };
+    const connectionConfig: ConnectionConfig = Object.create(config, {
+      fetch: { value: abortable(config.fetch) },
+      sseFetch: { value: abortable(config.sseFetch) },
+      uploadFetch: { value: abortable(config.uploadFetch) },
+    });
+    return super.createExecdStack({ ...this.execd, connectionConfig });
+  }
+}
+
+async function waitForCommand(
+  commands: ExecdStack["commands"],
+  commandId: string,
+  stop: AbortSignal,
+): Promise<number | null> {
+  for (let wait = POLL_MS.first; ; wait = Math.min(wait * 2, POLL_MS.most)) {
+    const status = await commands.getCommandStatus(commandId);
+    if (status.running === false) return status.exitCode ?? null;
+    await sleep(wait, undefined, { signal: stop });
+  }
+}
+
+/** Read a file of the sandbox and fail when it has more than `cap` bytes. */
+async function readAtMost(
+  files: ExecdStack["files"],
+  file: string,
+  cap: number,
+  path: string,
+): Promise<Uint8Array> {
+  const received: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of files.readBytesStream(file, { range: `bytes=0-${cap}` })) {
+    total += chunk.length;
+    if (total > cap) throw failed(path, `the sandbox sent more than ${cap} bytes`);
+    received.push(chunk);
+  }
+  return Buffer.concat(received);
 }
 
 class OpenSandboxBackend extends BaseSandbox {
   readonly id: string;
   private readonly sandbox: Sandbox;
+  private readonly adapters: AbortableAdapterFactory;
   private readonly processManager: ProcessManager;
   private readonly yieldSeconds: number;
   private readonly lifetimeSeconds: number;
 
-  constructor(sandbox: Sandbox, config: SandboxConfig) {
+  constructor(sandbox: Sandbox, adapters: AbortableAdapterFactory, config: SandboxConfig) {
     super();
     this.sandbox = sandbox;
+    this.adapters = adapters;
     this.yieldSeconds = config.yieldSeconds;
     this.lifetimeSeconds = config.lifetimeSeconds;
     this.processManager = new ProcessManager(sandbox.commands, {
@@ -189,96 +257,75 @@ class OpenSandboxBackend extends BaseSandbox {
    * it, checks the path and renames a copy over the name.
    */
   async writeWorkspaceFile(path: string, content: string, signal?: AbortSignal): Promise<string> {
-    const stage = `${STAGE_PREFIX}${randomUUID()}`;
-    try {
-      await this.sandbox.files.writeFiles([{ path: stage, data: Buffer.from(content, "utf8") }]);
-      const { verdict } = await this.runFileScript("write", path, stage, signal);
-      if (verdict.kind !== "inside" || verdict.status !== "ok") throw refusal(verdict, path);
-      return verdict.realPath;
-    } finally {
-      // The script removes the file first. This covers a call that stopped before the script ran.
-      await this.sandbox.files.deleteFiles([stage]).catch(() => undefined);
-    }
+    const { verdict } = await this.runFileScript("write", path, content, signal);
+    if (verdict.kind !== "inside" || verdict.status !== "ok") throw refusal(verdict, path);
+    return verdict.realPath;
   }
 
   /**
    * Run workspace-file.sh as a background command and read its output from the log file, at
    * most `cap` bytes. The output never goes through the event stream of the command, because
    * that stream holds a whole event (up to 16 MiB from execd) in memory before the host can
-   * count it. The call ends at its signal or after FILE_COMMAND_SECONDS, and then the command
-   * gets TERM.
+   * count it. The call ends at its signal or after FILE_COMMAND_SECONDS. Every request of the
+   * call aborts then, so no request stays open, and the cleanup goes on without the caller.
    */
   private async runFileScript(
     mode: "read" | "write",
     path: string,
-    stage: string | undefined,
+    content: string | undefined,
     signal?: AbortSignal,
   ): Promise<{ verdict: FileVerdict; content: Uint8Array }> {
     const deadline = AbortSignal.timeout(FILE_COMMAND_SECONDS * 1000);
     const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const started = await this.sandbox.commands.run(
-      'exec bash -c "$MH_SCRIPT"',
-      {
+    const { commands, files } = this.adapters.execdUntil(stop);
+    const leftovers: string[] = [];
+    let commandId: string | undefined;
+    try {
+      let stage = "";
+      if (content !== undefined) {
+        stage = `${STAGE_PREFIX}${randomUUID()}`;
+        leftovers.push(stage);
+        await files.writeFiles([{ path: stage, data: Buffer.from(content, "utf8") }]);
+      }
+      const started = await commands.run('exec bash -c "$MH_SCRIPT"', {
         background: true,
         timeoutSeconds: FILE_COMMAND_SECONDS + 15,
         envs: {
           MH_SCRIPT: FILE_SCRIPT,
           MH_MODE: mode,
           MH_PATH: path,
-          MH_STAGE: stage ?? "",
+          MH_STAGE: stage,
           MH_LIMIT: String(WORKSPACE_FILE_LIMIT_BYTES),
         },
-      },
-      undefined,
-      stop,
-    );
-    const commandId = started.id;
-    if (!commandId) throw failed(path, "OpenSandbox did not return a command ID");
-    const log = logPathOf(commandId);
-    try {
-      const exitCode = await this.waitForCommand(commandId, stop);
+      });
+      commandId = started.id;
+      if (!commandId) throw failed(path, "OpenSandbox did not return a command ID");
+      const log = logPathOf(commandId);
+      leftovers.push(log);
+      const exitCode = await waitForCommand(commands, commandId, stop);
       const cap = mode === "read" ? VERDICT_BYTES + WORKSPACE_FILE_LIMIT_BYTES + 1 : VERDICT_BYTES;
-      return parseAnswer(await this.readAtMost(log, cap, path, stop), exitCode, path);
+      return parseAnswer(await readAtMost(files, log, cap, path), exitCode, path);
     } catch (error) {
       if (!stop.aborted) throw error;
-      await this.sandbox.commands.interrupt(commandId).catch(() => undefined);
       if (deadline.aborted)
         throw failed(path, `it took longer than ${FILE_COMMAND_SECONDS} seconds`);
-      throw error;
+      throw stop.reason;
     } finally {
-      await this.sandbox.files.deleteFiles([log]).catch(() => undefined);
+      const cleanup = this.cleanUp(stop.aborted ? commandId : undefined, leftovers);
+      if (!stop.aborted) await cleanup;
     }
   }
 
-  private async waitForCommand(commandId: string, stop: AbortSignal): Promise<number | null> {
-    for (let wait = POLL_MS.first; ; wait = Math.min(wait * 2, POLL_MS.most)) {
-      const status = await untilAborted(this.sandbox.commands.getCommandStatus(commandId), stop);
-      if (status.running === false) return status.exitCode ?? null;
-      await sleep(wait, undefined, { signal: stop });
-    }
-  }
-
-  /** Read a file of the sandbox and fail when it has more than `cap` bytes. */
-  private async readAtMost(
-    file: string,
-    cap: number,
-    path: string,
-    stop: AbortSignal,
-  ): Promise<Uint8Array> {
-    const chunks = this.sandbox.files.readBytesStream(file, { range: `bytes=0-${cap}` });
-    const iterator = chunks[Symbol.asyncIterator]();
-    const received: Uint8Array[] = [];
-    let total = 0;
+  /** Stop a command that is still running, and delete the files of a call. It never rejects. */
+  private async cleanUp(commandId: string | undefined, leftovers: string[]): Promise<void> {
     try {
-      for (;;) {
-        const next = await untilAborted(iterator.next(), stop);
-        if (next.done) return Buffer.concat(received);
-        total += next.value.length;
-        if (total > cap) throw failed(path, `the sandbox sent more than ${cap} bytes`);
-        received.push(next.value);
-      }
-    } finally {
-      void iterator.return?.().catch(() => undefined);
+      const { commands, files } = this.adapters.execdUntil(
+        AbortSignal.timeout(CLEANUP_SECONDS * 1000),
+      );
+      if (commandId) await commands.interrupt(commandId).catch(() => undefined);
+      if (leftovers.length > 0) await files.deleteFiles(leftovers);
+    } catch {
+      // The sandbox kills the command at its own timeout, and a staged file is in /tmp.
     }
   }
 
@@ -324,8 +371,10 @@ const isGone = (error: unknown): boolean =>
   error instanceof SandboxException && (error.error.code?.endsWith("SANDBOX_NOT_FOUND") ?? false);
 
 async function createSandbox(config: SandboxConfig): Promise<SandboxBackend> {
+  const adapters = new AbortableAdapterFactory();
   const sandbox = await Sandbox.create({
     connectionConfig: connection(config),
+    adapterFactory: adapters,
     image: config.image,
     timeoutSeconds: config.lifetimeSeconds,
   });
@@ -336,7 +385,7 @@ async function createSandbox(config: SandboxConfig): Promise<SandboxBackend> {
     await sandbox.kill().catch(() => undefined);
     throw error;
   }
-  return new OpenSandboxBackend(sandbox, config);
+  return new OpenSandboxBackend(sandbox, adapters, config);
 }
 
 /** The backend of an existing sandbox, or undefined when the sandbox is gone. */
@@ -345,8 +394,13 @@ async function connectSandbox(
   sandboxId: string,
 ): Promise<SandboxBackend | undefined> {
   try {
-    const sandbox = await Sandbox.connect({ sandboxId, connectionConfig: connection(config) });
-    return new OpenSandboxBackend(sandbox, config);
+    const adapters = new AbortableAdapterFactory();
+    const sandbox = await Sandbox.connect({
+      sandboxId,
+      connectionConfig: connection(config),
+      adapterFactory: adapters,
+    });
+    return new OpenSandboxBackend(sandbox, adapters, config);
   } catch (error) {
     if (isGone(error)) return undefined;
     throw error;
