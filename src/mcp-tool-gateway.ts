@@ -4,6 +4,8 @@ import {
   SdkError,
   SdkErrorCode,
   StreamableHTTPClientTransport,
+  type jsonSchemaValidator,
+  type Tool,
 } from "@modelcontextprotocol/client";
 import { randomUUID } from "node:crypto";
 import { ArgumentChecker } from "./argument-check.ts";
@@ -32,6 +34,16 @@ const CHECK_TIMEOUT_MS = 2_000;
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 const REDACTED = "[redacted]";
+
+/**
+ * The client compiles and runs each `outputSchema` of a tool server on this thread, and a
+ * schema `pattern` can backtrack for hours. The gateway does not check results: a result goes
+ * to eval code, which trusts it no more than the server. So the client gets a validator that
+ * compiles nothing and accepts each value.
+ */
+const NO_VALIDATION: jsonSchemaValidator = {
+  getValidator: () => (input) => ({ valid: true, data: input as never, errorMessage: undefined }),
+};
 
 interface ToolInfo {
   readonly description: string | undefined;
@@ -207,7 +219,8 @@ export class McpToolGateway implements ToolGateway {
 
   /**
    * Check the call, then write `started`, send the request, and write how it ended. A call
-   * that never went out has no row, so each row is a call that may have reached the server.
+   * with no row never went out. A row that is `started` or `unknown` may have reached the
+   * server, and a call that the eval limit stops just before the send also has one.
    */
   private async callPermitted(
     state: ServerState,
@@ -234,11 +247,20 @@ export class McpToolGateway implements ToolGateway {
     try {
       const result = await connection.client.callTool(
         { name: tool, arguments: args as Record<string, unknown> },
-        { signal, timeout: state.config.timeoutSeconds * 1000 },
+        {
+          signal,
+          timeout: state.config.timeoutSeconds * 1000,
+          // A definition with no `outputSchema`: the client then applies no output contract
+          // and passes each result through, with or without `structuredContent`.
+          toolDefinition: { name: tool, inputSchema: info.inputSchema } as Tool,
+        },
       );
       end = result.isError ? "failed" : "succeeded";
       return this.resultOf(state, tool, result);
     } catch (error) {
+      // `failed` is only an error answer of the server. With no output contract, the client
+      // throws a `ProtocolError` after the send only for a JSON-RPC error response. Any other
+      // error (a malformed result, a lost connection, a timeout) leaves the result unknown.
       if (error instanceof ProtocolError) end = "failed";
       if (connection.tooLarge()) {
         this.reset(state);
@@ -389,7 +411,10 @@ export class McpToolGateway implements ToolGateway {
         `The tool server "${name}" has no credential. The environment variable ${tokenEnv} is not set.`,
       );
     }
-    const client = new Client({ name: "minimal-harness", version: "0.0.0" });
+    const client = new Client(
+      { name: "minimal-harness", version: "0.0.0" },
+      { jsonSchemaValidator: NO_VALIDATION },
+    );
     let tooLarge = false;
     const fetch = cappedFetch(() => {
       tooLarge = true;

@@ -6,6 +6,7 @@ import pg from "pg";
 import { runCli, startCli, type CliOptions, type CliResult } from "./helpers/cli.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";
 import { OtlpReceiver } from "./helpers/otlp.ts";
+import { startRawToolServer } from "./helpers/raw-tool-server.ts";
 import { destroyTrackedSandboxes, serviceEnv } from "./helpers/services.ts";
 
 const pool = new pg.Pool({ connectionString: serviceEnv.DATABASE_URL });
@@ -249,6 +250,47 @@ describe("gateway tools in eval code", () => {
     assert.match(result.stdout, /args\?: unknown \/\* the schema is too large to show \*\//);
     assert.match(result.stdout, /^2$/m);
     assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms`);
+  });
+
+  test("a hostile output schema cannot hold the harness: the call ends, and the next call works", async () => {
+    const raw = await startRawToolServer(DOCS_TOKEN, {
+      o: {
+        outputSchema: {
+          type: "object",
+          properties: { s: { type: "string", pattern: "^(a+)+$" } },
+          required: ["s"],
+        },
+        answer: {
+          result: {
+            content: [{ type: "text", text: "x" }],
+            structuredContent: { s: `${"a".repeat(33)}!` },
+          },
+        },
+      },
+      ok: { answer: { result: { content: [{ type: "text", text: "fine" }] } } },
+    });
+    const started = Date.now();
+    try {
+      const result = await runWithTools(
+        [
+          evalStep("JSON.stringify(await tools.s.o({}))"),
+          evalStep("await tools.s.ok({})"),
+          { text: "Done." },
+        ],
+        {
+          toolServers: [{ ...toolServers()[0], name: "s", url: raw.url, tools: ["o", "ok"] }],
+          evalTimeoutSeconds: 5,
+          timeoutMs: 60_000,
+        },
+      );
+
+      assertCompleted(result);
+      assert.match(result.stdout, /^\{"s":"a{33}!"\}$/m, "the result passes through as data");
+      assert.match(result.stdout, /^fine$/m);
+      assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms`);
+    } finally {
+      await raw.close();
+    }
   });
 
   test("a tool server that is down gives a clear error and the run continues", async () => {

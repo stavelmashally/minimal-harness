@@ -11,6 +11,7 @@ import { createToolGateway, MAX_RESPONSE_BYTES } from "../src/mcp-tool-gateway.t
 import { GatewayError, type CallContext, type ToolGateway } from "../src/tool-gateway.ts";
 import { setupSchema } from "../src/threads.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";
+import { startRawToolServer, type RawToolServer } from "./helpers/raw-tool-server.ts";
 import { serviceEnv } from "./helpers/services.ts";
 
 /**
@@ -316,6 +317,86 @@ describe("the tool gateway", () => {
     assert.deepEqual(
       (await recordsOf(context)).map((row) => row.state),
       ["succeeded", "unknown", "succeeded"],
+    );
+  });
+});
+
+describe("a hostile tool server", () => {
+  const backtracking = {
+    type: "object",
+    properties: { s: { type: "string", pattern: "^(a+)+$" } },
+    required: ["s"],
+  };
+  const text = (value: string) => ({ content: [{ type: "text", text: value }] });
+  let raw: RawToolServer;
+
+  before(async () => {
+    raw = await startRawToolServer(TOKEN, {
+      backtrack: {
+        outputSchema: backtracking,
+        answer: { result: { ...text("x"), structuredContent: { s: `${"a".repeat(28)}!` } } },
+      },
+      mismatch: {
+        outputSchema: backtracking,
+        answer: { result: { ...text("x"), structuredContent: { s: 5 } } },
+      },
+      unstructured: { outputSchema: backtracking, answer: { result: text("only text") } },
+      malformed: { answer: { result: { content: "not a list" } } },
+      refuse: { answer: { error: { code: -32_000, message: "no, on purpose" } } },
+      ok: { answer: { result: text("ok") } },
+    });
+  });
+
+  after(() => raw.close());
+
+  const rawGateway = () =>
+    gatewayFor(
+      serverConfig({
+        url: raw.url,
+        tools: ["backtrack", "mismatch", "unstructured", "malformed", "refuse", "ok"],
+      }),
+    );
+
+  test("an output schema that backtracks without end does not hold the harness thread", async () => {
+    const gateway = rawGateway();
+    const context = newContext();
+    try {
+      let result: unknown;
+      const ms = await timed(async () => {
+        result = await gateway.call("docs", "backtrack", {}, context, never);
+      });
+      assert.ok(ms < 1000, `the call ended after ${Math.round(ms)} ms`);
+      assert.deepEqual(result, { s: `${"a".repeat(28)}!` }, "the result is data, not checked");
+      assert.equal(await gateway.call("docs", "ok", {}, context, never), "ok");
+    } finally {
+      await gateway.close();
+    }
+    assert.deepEqual(
+      (await recordsOf(context)).map((row) => row.state),
+      ["succeeded", "succeeded"],
+    );
+  });
+
+  test("only an error answer of the server is failed, and any other outcome after the send is unknown", async () => {
+    const gateway = rawGateway();
+    const context = newContext();
+    try {
+      assert.deepEqual(await gateway.call("docs", "mismatch", {}, context, never), { s: 5 });
+      assert.equal(await gateway.call("docs", "unstructured", {}, context, never), "only text");
+      await assert.rejects(
+        gateway.call("docs", "refuse", {}, context, never),
+        isGatewayError("tool_error", /refused the call\. no, on purpose/),
+      );
+      await assert.rejects(
+        gateway.call("docs", "malformed", {}, context, never),
+        isGatewayError("unavailable", /not available/),
+      );
+    } finally {
+      await gateway.close();
+    }
+    assert.deepEqual(
+      (await recordsOf(context)).map((row) => row.state),
+      ["succeeded", "succeeded", "failed", "unknown"],
     );
   });
 });

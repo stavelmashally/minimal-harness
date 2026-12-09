@@ -4,10 +4,12 @@ import type pg from "pg";
  * `started`: written before the request goes out. A row that stays `started` is a call that
  * was in flight when the harness stopped.
  * `succeeded`: the tool server answered with a result.
- * `failed`: the tool server answered with an error.
- * `unknown`: the request went out and no usable answer came back: the eval time limit, the
- * call timeout, a lost connection or a response over the size limit.
- * A call that never went out (not permitted, bad arguments, server down) has no row.
+ * `failed`: the tool server answered with an error: a JSON-RPC error or `isError: true`.
+ * `unknown`: any other end after the request went out: the eval time limit, the call
+ * timeout, a lost connection, a malformed result or a response over the size limit.
+ * A call with no row did not go out (not permitted, bad arguments, server down). A row that is
+ * `started` or `unknown` may have reached the server; the eval time limit can stop a call just
+ * after its row is written and before the send.
  */
 export type CallState = "started" | CallEnd;
 
