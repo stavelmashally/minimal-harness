@@ -144,9 +144,9 @@ A single-tenant, self-hosted command-line harness in TypeScript.
 - A git attributes file sets text files to LF line endings and marks the lock file as generated.
 - An editor configuration file sets the indentation, the charset and the final newline.
 - Commit messages follow Conventional Commits. Work goes through a branch and a pull request, with no direct commits to `main` after the first commit.
-- The README contains: what the harness is, its status, the links to the glossary, the ADRs and the spec, and the commit and branch rules. The walking skeleton adds the setup and the first run.
+- The README contains: what the harness is, its status, the links to the glossary, the ADRs and the spec. `CONTRIBUTING.md` contains the commit and branch rules. The walking skeleton adds the setup and the first run.
 - A GitHub Actions workflow runs the type check, the lint, the format check and the tests on each pull request and on `main`. It comes with the toolchain in the walking skeleton.
-- A licence is not selected. The repository is private, and the owner decides the licence before it becomes public.
+- The licence is MIT (`LICENSE`). The repository is public.
 
 ### Setup and run with Docker
 

@@ -3,7 +3,7 @@
 [![CI](https://github.com/stavelmashally/minimal-harness/actions/workflows/ci.yaml/badge.svg)](https://github.com/stavelmashally/minimal-harness/actions/workflows/ci.yaml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-Minimal Harness is a small, self-hosted agent harness. It gives a language model a computer, not a toolbox: the model sees two tools only, `execute` for shell commands in a sandbox and `eval` for code that calls external tools. A thread survives a crash of the harness process, and all activity is visible as OpenTelemetry traces.
+Minimal Harness is a small, self-hosted agent harness for one user. It gives a language model a computer, not a toolbox: the model sees two tools only, `execute` for shell commands in a sandbox and `eval` for code that calls external tools. A thread survives a crash of the harness process, and all activity is visible as OpenTelemetry traces.
 
 This project is built in public. The [spec](docs/specs/minimal-harness-v1.md), the [decision records](docs/adr/), the [research](docs/research/) and the issues show how each part was designed, and what is not solved yet.
 
@@ -12,10 +12,12 @@ This project is built in public. The [spec](docs/specs/minimal-harness-v1.md), t
 Most agent frameworks give the model a long list of tools. Each tool definition uses context, each new integration is new harness code, and the model can only do what the list permits. Three ideas make this harness different:
 
 - **A computer, not a toolbox.** With a shell and a code runtime, the model composes its own operations. It installs a program, writes a script, or joins the results of three tool calls in one piece of code. The tool list stays at two, no matter how many external services you connect. See [ADR 0002](docs/adr/0002-two-tool-surface.md).
-- **Credentials stay out of reach of the model.** Code that the model wrote is not trusted. It runs in an isolated runtime and reaches external services only through a tool gateway. The gateway holds the credentials, the allowlist and a record of each call. See [ADR 0003](docs/adr/0003-eval-in-code-runtime-with-tool-gateway.md).
+- **Credentials of external tools stay out of reach of the model.** Code that the model wrote is not trusted. It runs in an isolated runtime and reaches external services only through a tool gateway. The gateway holds the credentials, the allowlist and a record of each call. This protects the credentials, not the sandbox: see the limits in [Status](#status). See [ADR 0003](docs/adr/0003-eval-in-code-runtime-with-tool-gateway.md).
 - **A crash must not do work twice.** A command such as `git push` has effects that cannot be undone. After a crash, the harness continues the thread, but it never runs an interrupted command or interrupted code again. It tells the model what is not known, and the model examines the sandbox and decides. See [ADR 0004](docs/adr/0004-no-second-execution-of-interrupted-tool-calls.md).
 
-The harness is minimal on purpose. It is a CLI for one user, with one process, one database and no web service. It is small enough to read in full.
+The harness is minimal on purpose. It is a CLI for one user, with one process, one database and no web service. The source is approximately 5,000 lines of TypeScript.
+
+It is for you if you want to run an agent on your own machine or server, read all of the code that runs it, and study how durability and credential isolation work in an agent. It is not a product, a hosted service or a framework for many users. The [research document](docs/research/deep-agents-vs-pi-durable.md) compares the two bases that were candidates for the agent loop.
 
 ## How it works
 
@@ -43,15 +45,16 @@ flowchart LR
 | Sandbox | One Docker container for each thread. `execute` runs shell commands in it. A long command continues in the background. | [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) |
 | Code runtime | Runs the JavaScript of `eval` in an isolated QuickJS runtime, in a worker thread. | QuickJS |
 | Tool gateway | Calls MCP tool servers for eval code. It holds the tokens, checks the arguments and records each call. | Model Context Protocol |
-| Postgres | Holds the checkpoints, the intent records and the call records. It is the only state store. | LangGraph Postgres checkpointer |
+| Postgres | Holds the checkpoints, the intent records and the call records. It is the only database of the harness. Files and background commands live in the sandbox. | LangGraph Postgres checkpointer |
 | Telemetry | One trace for each run, with the `gen_ai` conventions. No vendor product is involved. | OpenTelemetry |
 
 ## Status
 
-Version 1 is implemented: all tickets of the [spec](https://github.com/stavelmashally/minimal-harness/issues/1) are merged, and the test suite runs the CLI against the real services, with tests that kill the process during a run. There is no release, and the interfaces can change.
+Version 1 is implemented: all tickets of the [spec](https://github.com/stavelmashally/minimal-harness/issues/1) are merged, and the test suite runs the CLI against the real services, with tests that kill the process during a run. The project is experimental: there is no release, and the interfaces can change.
 
 Know these limits before you use it:
 
+- The only model provider is Anthropic (Claude), so a real run needs a paid `ANTHROPIC_API_KEY`. To try the harness without a key, see [Run without a model key](#run-without-a-model-key).
 - All tests use a scripted model. The path to the Anthropic API is implemented, but no automatic test makes a real model call.
 - A sandbox is a Docker container with open outbound network access. On Docker Desktop it can also connect to the control API of the sandbox service ([issue 34](https://github.com/stavelmashally/minimal-harness/issues/34)). Read [SECURITY.md](SECURITY.md) before you give the agent a task.
 - The [open issues](https://github.com/stavelmashally/minimal-harness/issues) list the known problems.

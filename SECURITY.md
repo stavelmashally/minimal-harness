@@ -12,7 +12,7 @@ Only the `main` branch gets fixes. There is no release.
 
 - **Credentials of tool servers.** The tool gateway holds them. The model, the eval code and the sandbox do not see them.
 - **The harness host from eval code.** Eval code runs in an isolated QuickJS runtime with no network, no host files and no environment variables.
-- **The harness host from the sandbox.** Each call to the sandbox has a limit for memory and time in the harness.
+- **The harness process from the sandbox.** The harness reads a bounded quantity of data from each call to the sandbox, and each call ends at a time limit. So a command in the sandbox cannot use up the memory of the harness process or make it wait without end. These limits are in the harness. They do not limit the CPU, memory or network of the sandbox container. One known exception is [issue 27](https://github.com/stavelmashally/minimal-harness/issues/27).
 
 ## What the harness does not protect
 
