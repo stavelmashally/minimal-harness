@@ -121,10 +121,10 @@ const openSandbox: Check = {
 const modelKey: Check = {
   service: "Model key",
   async run(config) {
-    if (config.model.provider !== "anthropic" || config.model.apiKey) return { ok: true };
+    if (config.model.provider !== "openrouter" || config.model.apiKey) return { ok: true };
     return {
       ok: false,
-      problem: "ANTHROPIC_API_KEY is not set.",
+      problem: "OPENROUTER_API_KEY is not set.",
       fix: "Set it in .env, or set HARNESS_CONFIG to a config that uses a scripted model.",
     };
   },

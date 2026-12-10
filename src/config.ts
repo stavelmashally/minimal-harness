@@ -44,7 +44,7 @@ const toolServerSchema = z.strictObject({
 
 const fileConfigSchema = z.strictObject({
   model: z.discriminatedUnion("provider", [
-    z.strictObject({ provider: z.literal("anthropic"), name: z.string().min(1) }),
+    z.strictObject({ provider: z.literal("openrouter"), name: z.string().min(1) }),
     z.strictObject({ provider: z.literal("scripted"), script: z.string().min(1) }),
   ]),
   sandbox: z.strictObject({
@@ -77,11 +77,11 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is not set"),
   OPENSANDBOX_DOMAIN: z.string().min(1, "OPENSANDBOX_DOMAIN is not set"),
   OPENSANDBOX_API_KEY: z.string().min(1, "OPENSANDBOX_API_KEY is not set"),
-  ANTHROPIC_API_KEY: z.string().optional(),
+  OPENROUTER_API_KEY: z.string().optional(),
 });
 
 export type ModelConfig =
-  | { provider: "anthropic"; name: string; apiKey: string | undefined }
+  | { provider: "openrouter"; name: string; apiKey: string | undefined }
   | { provider: "scripted"; script: Script };
 
 export type ToolServerConfig = z.output<typeof toolServerSchema>;
@@ -162,8 +162,8 @@ async function resolveModel(
   env: z.output<typeof envSchema>,
   configDir: string,
 ): Promise<ModelConfig> {
-  if (model.provider === "anthropic") {
-    return { provider: "anthropic", name: model.name, apiKey: env.ANTHROPIC_API_KEY };
+  if (model.provider === "openrouter") {
+    return { provider: "openrouter", name: model.name, apiKey: env.OPENROUTER_API_KEY };
   }
   const scriptPath = resolve(configDir, model.script);
   const text = await readFile(scriptPath, "utf8").catch(() => {
