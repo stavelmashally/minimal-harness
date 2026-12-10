@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
-  "description": "A small, self-hosted agent harness: a computer, not a toolbox",
+  "description": "How does an agent behave with a minimal toolset? Two tools, a computer and code execution, against the classic many-tools agent",
   "type": "module",
   "scripts": {
     "typecheck": "tsc",
