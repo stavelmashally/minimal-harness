@@ -57,7 +57,7 @@ if [ -z "$(value_of SANDBOX_PUBLISH_HOST)" ]; then
 fi
 
 if [ "$created" = yes ]; then
-  echo "Created .env. Set ANTHROPIC_API_KEY in it, or set HARNESS_CONFIG=examples/scripted.config.ts."
+  echo "Created .env. Set OPENROUTER_API_KEY in it, or set HARNESS_CONFIG=examples/scripted.config.ts."
 else
   echo ".env is ready. Existing values are kept."
 fi

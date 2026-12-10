@@ -78,16 +78,16 @@ describe("start checks", () => {
   });
 
   test("a missing model key gives an error that names the key", async () => {
-    const result = await runCli(["run", "hello"], { env: { ANTHROPIC_API_KEY: "" } });
+    const result = await runCli(["run", "hello"], { env: { OPENROUTER_API_KEY: "" } });
 
     assert.equal(result.exitCode, 2);
-    assert.match(result.stderr, /^error: Model key: ANTHROPIC_API_KEY is not set\./m);
+    assert.match(result.stderr, /^error: Model key: OPENROUTER_API_KEY is not set\./m);
     assertNoRun(result);
   });
 
   test("all problems are reported in one pass", async () => {
     const result = await runCli(["run", "hello"], {
-      env: { OPENSANDBOX_DOMAIN: "localhost:1", ANTHROPIC_API_KEY: "" },
+      env: { OPENSANDBOX_DOMAIN: "localhost:1", OPENROUTER_API_KEY: "" },
     });
 
     assert.equal(result.exitCode, 2);
@@ -108,8 +108,8 @@ describe("end", () => {
   test("does not need the model key", async () => {
     const threadId = await startThread();
 
-    // No script, so the configuration is the default one, with the Anthropic model and no key.
-    const result = await runCli(["end", threadId], { env: { ANTHROPIC_API_KEY: "" } });
+    // No script, so the configuration is the default one, with the OpenRouter model and no key.
+    const result = await runCli(["end", threadId], { env: { OPENROUTER_API_KEY: "" } });
 
     assert.equal(result.exitCode, 0, result.stderr);
     assert.match(result.stdout, /^state: ended$/m);

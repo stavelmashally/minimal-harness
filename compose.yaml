@@ -124,7 +124,7 @@ services:
       DATABASE_URL: postgres://harness:${POSTGRES_PASSWORD:?Run scripts/setup.sh to create .env}@postgres:5432/harness
       OPENSANDBOX_DOMAIN: opensandbox:8090
       OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:?Run scripts/setup.sh to create .env}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       HARNESS_CONFIG: ${HARNESS_CONFIG:-}
       # Traces go to Jaeger by default. Jaeger takes traces only, so metrics are off until you
       # point the endpoint at a collector and set OTEL_METRICS_EXPORTER=otlp in .env.

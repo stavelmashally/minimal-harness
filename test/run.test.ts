@@ -366,9 +366,9 @@ describe("start-up errors", () => {
   });
 
   test("a missing model key is a configuration error", async () => {
-    const result = await runCli(["run", "hello"], { env: { ANTHROPIC_API_KEY: "" } });
+    const result = await runCli(["run", "hello"], { env: { OPENROUTER_API_KEY: "" } });
 
     assert.equal(result.exitCode, 2);
-    assert.match(result.stderr, /ANTHROPIC_API_KEY is not set/);
+    assert.match(result.stderr, /OPENROUTER_API_KEY is not set/);
   });
 });

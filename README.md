@@ -68,7 +68,7 @@ Three things turned out to be harder than the agent loop:
 You need only Docker with Compose. You do not need Node.js.
 
 1. Create `.env` with generated secrets: `./scripts/setup.sh`
-2. Open `.env` and set `ANTHROPIC_API_KEY`.
+2. Open `.env` and set `OPENROUTER_API_KEY`. The default model is Claude Sonnet 5.5 through [OpenRouter](https://openrouter.ai). To use a different model, change `model.name` in `harness.config.ts` to an OpenRouter model ID.
 3. Start the services: `docker compose up -d --wait`
 
 The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. For a clean start, run `./scripts/setup.sh` first, then `docker compose down --volumes`, then step 3. Compose needs `.env`, so `down` fails before step 1 when `.env` does not exist.
