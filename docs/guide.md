@@ -1,4 +1,4 @@
-# User guide
+# Guide
 
 This guide gives the full behaviour of the harness. For the setup and the first run, see the [README](../README.md).
 
@@ -199,6 +199,16 @@ Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: t
 ## Configuration
 
 `harness.config.ts` sets the model, the sandbox image, the yield window, the limits (`maxModelCalls` and `evalTimeoutSeconds`) and the tool servers. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
+
+## Security notes
+
+- The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
+- In version 1 a sandbox has open outbound network access.
+- The secrets are random values that `scripts/setup.sh` generates on each machine. No secret is in the repository. Compose does not start without them.
+- The tool gateway cuts each token out of the text that eval code gets, also as base64, hex and URL-encoded text and inside a JSON string. It cannot find a token that a tool server splits into parts or encodes in another way, so a hostile tool server can still leak its own token to eval code. Give each tool server a token that grants only what that server needs.
+- The tool gateway answers no request of a tool server (`ping`, `roots/list`, `sampling/createMessage` and others) and opens no stream outside a call, so no message of a tool server can hold the harness thread.
+- The services publish their host ports on `127.0.0.1` only. The sandbox ports (10000 to 24999) use `127.0.0.1` on Docker Desktop. On Linux they use the Docker bridge gateway (`SANDBOX_PUBLISH_HOST`, set by the script). Do not expose these ports to a network.
+- The sandboxes and the OpenSandbox server share the Compose network `sandboxes`, so that the server can call execd. The server listens on the default network only (`opensandbox-api`), so a sandbox cannot connect to the server API on `sandboxes`. Measured from inside a sandbox: on Linux it cannot reach the API at any address, as before. On Docker Desktop it can reach the API through `host.docker.internal:28090` and through the IP address of the server on the default network, as before. It can also reach the ports of Postgres and Jaeger there. Without the API key, `/health`, `/version`, `/docs` and `/openapi.json` answer, and the proxy route of the server (`/sandboxes/<id>/proxy/<port>`) answers for a sandbox ID that exists. Postgres, Jaeger and the harness are not on `sandboxes`. A sandbox can reach the execd of the other sandboxes, as before. Issue #34 tracks these.
 
 ## Stop the services
 

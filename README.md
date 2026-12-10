@@ -1,25 +1,36 @@
 # Minimal Harness
 
-[![CI](https://github.com/stavelmashally/minimal-harness/actions/workflows/ci.yaml/badge.svg)](https://github.com/stavelmashally/minimal-harness/actions/workflows/ci.yaml)
-[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+A side project. I want to learn how an agent behaves when it has almost no tools, only a computer and a place to run code, compared with the classic agent that has a long list of tools.
 
-Minimal Harness is a small, self-hosted agent harness for one user. It gives a language model a computer, not a toolbox: the model sees two tools only, `execute` for shell commands in a sandbox and `eval` for code that calls external tools. A thread survives a crash of the harness process, and all activity is visible as OpenTelemetry traces.
+This is a personal research project, not a framework and not a product. I build it in public, so the notes, the decisions and the dead ends are all here.
 
-This project is built in public. The [spec](docs/specs/minimal-harness-v1.md), the [decision records](docs/adr/), the [research](docs/research/) and the issues show how each part was designed, and what is not solved yet.
+## The question
 
-## Why
+The classic way to build an agent is to give the model one tool for each thing it can do: `read_file`, `search`, `create_ticket`, `send_message`, and so on. Each tool definition goes into the context, and the model can do only what the list permits.
 
-Most agent frameworks give the model a long list of tools. Each tool definition uses context, each new integration is new harness code, and the model can only do what the list permits. Three ideas make this harness different:
+The other way is to give the model a computer:
 
-- **A computer, not a toolbox.** With a shell and a code runtime, the model composes its own operations. It installs a program, writes a script, or joins the results of three tool calls in one piece of code. The tool list stays at two, no matter how many external services you connect. See [ADR 0002](docs/adr/0002-two-tool-surface.md).
-- **Credentials of external tools stay out of reach of the model.** Code that the model wrote is not trusted. It runs in an isolated runtime and reaches external services only through a tool gateway. The gateway holds the credentials, the allowlist and a record of each call. This protects the credentials, not the sandbox: see the limits in [Status](#status). See [ADR 0003](docs/adr/0003-eval-in-code-runtime-with-tool-gateway.md).
-- **A crash must not do work twice.** A command such as `git push` has effects that cannot be undone. After a crash, the harness continues the thread, but it never runs an interrupted command or interrupted code again. It tells the model what is not known, and the model examines the sandbox and decides. See [ADR 0004](docs/adr/0004-no-second-execution-of-interrupted-tool-calls.md).
+- **`execute`** runs a shell command in a sandbox.
+- **`eval`** runs code that the model wrote. From that code the model calls external tools (MCP servers) as functions, a pattern that is often called "code mode".
 
-The harness is minimal on purpose. It is a CLI for one user, with one process, one database and no web service. The source is approximately 5,000 lines of TypeScript.
+That is the full tool list. The model sees two tools, no matter how many MCP servers are connected. To do a task it writes a script, installs a program, or joins three tool calls in one piece of code and keeps the large results out of its context.
 
-It is for you if you want to run an agent on your own machine or server, read all of the code that runs it, and study how durability and credential isolation work in an agent. It is not a product, a hosted service or a framework for many users. The [research document](docs/research/deep-agents-vs-pi-durable.md) compares the two bases that were candidates for the agent loop.
+What I want to find out:
 
-## How it works
+- Does the agent with two tools complete the same tasks as the agent with many tools?
+- How does the context use and the number of model calls compare?
+- Where does each one fail? What does the minimal agent do that the classic one cannot, and the other way round?
+- What does it take to make "a computer and code" safe enough to run: credentials, crashes, long commands?
+
+## Where it is now
+
+The minimal agent works. This repository is that half of the experiment: a small CLI harness that runs the two-tool agent in a Docker sandbox.
+
+The comparison is not done yet. There is no classic many-tools agent in this repository, no task set and no numbers. That is the next part of the work, and I will write the results here.
+
+Expect rough edges. There is no release, things change without notice, and all tests use a scripted model and not a real one.
+
+## What I built to ask the question
 
 ```mermaid
 flowchart LR
@@ -39,27 +50,20 @@ flowchart LR
     harness -.->|traces| otel[(OpenTelemetry backend)]
 ```
 
-| Part | What it does | Built on |
-|---|---|---|
-| Agent loop | Calls the model and runs its tool calls. It saves a checkpoint after each step. | [Deep Agents](https://github.com/langchain-ai/deepagentsjs) on LangGraph |
-| Sandbox | One Docker container for each thread. `execute` runs shell commands in it. A long command continues in the background. | [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) |
-| Code runtime | Runs the JavaScript of `eval` in an isolated QuickJS runtime, in a worker thread. | QuickJS |
-| Tool gateway | Calls MCP tool servers for eval code. It holds the tokens, checks the arguments and records each call. | Model Context Protocol |
-| Postgres | Holds the checkpoints, the intent records and the call records. It is the only database of the harness. Files and background commands live in the sandbox. | LangGraph Postgres checkpointer |
-| Telemetry | One trace for each run, with the `gen_ai` conventions. No vendor product is involved. | OpenTelemetry |
+- **Agent loop.** [Deep Agents](https://github.com/langchain-ai/deepagentsjs) on LangGraph, with its default tools hidden so that the model sees `execute` and `eval` only.
+- **Sandbox.** One Docker container for each thread, through [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox). A long command continues in the background.
+- **Code runtime.** `eval` runs JavaScript in an isolated QuickJS runtime, in a worker thread.
+- **Tool gateway.** Eval code calls MCP tool servers through it. The gateway holds the tokens, so the model and its code never see them.
+- **Postgres.** Checkpoints, so a thread continues after a crash of the process.
+- **OpenTelemetry.** One trace for each run, so I can see and count what the agent did.
 
-## Status
+Three things turned out to be harder than the agent loop, and I find them the most interesting parts:
 
-Version 1 is implemented: all tickets of the [spec](https://github.com/stavelmashally/minimal-harness/issues/1) are merged, and the test suite runs the CLI against the real services, with tests that kill the process during a run. The project is experimental: there is no release, and the interfaces can change.
+- **No second execution after a crash.** A command such as `git push` cannot be undone. After a crash the harness continues the thread but never runs an interrupted command again. It tells the model what is not known, and the model examines the sandbox and decides. ([ADR 0004](docs/adr/0004-no-second-execution-of-interrupted-tool-calls.md))
+- **Credentials away from code that the model wrote.** ([ADR 0003](docs/adr/0003-eval-in-code-runtime-with-tool-gateway.md))
+- **Hiding tools from a framework that wants to give them.** ([ADR 0002](docs/adr/0002-two-tool-surface.md))
 
-Know these limits before you use it:
-
-- The only model provider is Anthropic (Claude), so a real run needs a paid `ANTHROPIC_API_KEY`. To try the harness without a key, see [Run without a model key](#run-without-a-model-key).
-- All tests use a scripted model. The path to the Anthropic API is implemented, but no automatic test makes a real model call.
-- A sandbox is a Docker container with open outbound network access. On Docker Desktop it can also connect to the control API of the sandbox service ([issue 34](https://github.com/stavelmashally/minimal-harness/issues/34)). Read [SECURITY.md](SECURITY.md) before you give the agent a task.
-- The [open issues](https://github.com/stavelmashally/minimal-harness/issues) list the known problems.
-
-## Quick start
+## Try it
 
 You need only Docker with Compose. You do not need Node.js.
 
@@ -102,32 +106,51 @@ HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "
 
 The image holds a copy of `examples/`. After you change a script or add one, build the image again: `docker compose build harness`. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/scripted-model.ts` has the full schema.
 
-## Next steps
+More detail on each command, on crash and resume, on tool servers and on telemetry is in the [guide](docs/guide.md).
 
-The [user guide](docs/guide.md) gives the full behaviour:
+## Be careful
 
-- [Continue a thread](docs/guide.md#continue-a-thread) and [end a thread](docs/guide.md#end-a-thread)
-- [After a crash](docs/guide.md#after-a-crash): `resume`, the run states, and what the model gets for an interrupted call
-- [The eval tool](docs/guide.md#the-eval-tool), [tool servers](docs/guide.md#tool-servers) and [the sandbox binding](docs/guide.md#the-sandbox-binding)
-- [Long commands](docs/guide.md#long-commands) and background commands
-- [Telemetry](docs/guide.md#telemetry) and [configuration](docs/guide.md#configuration)
-- [Stop the services](docs/guide.md#stop-the-services)
+This runs commands and code that a language model wrote. I run it on my own machine for experiments. Think before you run it near data that you care about.
 
-## Documents
+- A sandbox is a Docker container. A command in it runs as root in that container and has open outbound network access.
+- On Docker Desktop a sandbox can connect to the control API of the sandbox service, to Postgres and to Jaeger ([issue 34](https://github.com/stavelmashally/minimal-harness/issues/34)).
+- The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
+- More notes are in the [guide](docs/guide.md#security-notes).
+
+If you find a security problem, open an issue, or use the private report form of GitHub on this repository if you prefer.
+
+## Notes and documents
 
 | Document | Contents |
 |---|---|
-| [docs/guide.md](docs/guide.md) | The user guide: all commands, states, limits and settings. |
-| [GLOSSARY.md](GLOSSARY.md) | The terms of the project. Use these terms in code, documents and issues. |
-| [docs/adr/](docs/adr/) | The decisions that are hard to reverse, with their reasons. |
-| [docs/specs/minimal-harness-v1.md](docs/specs/minimal-harness-v1.md) | The spec for version 1. Issue 1 is the published copy. |
-| [docs/research/](docs/research/) | The research before the design, and the verified platform facts with the package versions. |
-| [SECURITY.md](SECURITY.md) | What the harness protects, what it does not, and how to report a vulnerability. |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | How to set up for development and how to make a change. |
+| [docs/guide.md](docs/guide.md) | How each command behaves, with the limits and settings. |
+| [docs/adr/](docs/adr/) | The decisions, each with its reason. |
+| [docs/research/](docs/research/) | What I read and measured before I chose the parts. |
+| [docs/specs/minimal-harness-v1.md](docs/specs/minimal-harness-v1.md) | The spec that I wrote before the code. |
+| [GLOSSARY.md](GLOSSARY.md) | The words that the code and the documents use. |
 
-## Contribute
+## Hack on it
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+You need Node.js 26 and pnpm. The versions are pinned in `.nvmrc` and in `packageManager` in `package.json`.
+
+```sh
+pnpm install
+./scripts/setup.sh
+docker compose up -d --wait
+pnpm test
+```
+
+| Command | What it does |
+|---|---|
+| `pnpm typecheck` | Checks the types with `tsc`. |
+| `pnpm lint` | Runs `oxlint`. |
+| `pnpm format` | Formats the code with `oxfmt`. |
+| `pnpm format:check` | Checks the format. |
+| `pnpm test` | Starts the CLI as a child process against the services of the Compose file, with a scripted model. |
+
+The tests need the Compose services and the secrets in `.env`. They connect to the fixed host ports of the Compose file (Postgres on 25432, OpenSandbox on 28090), so only one copy of the repository can run its services on a machine at a time. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test. A kill test uses `test/helpers/kill.ts` too. It holds a model call open, stops the CLI with `SIGKILL`, and counts model calls and the side effects of commands.
+
+Ideas, questions and pull requests are welcome, but this is a side project: I answer when I have time, and I may say no to a change that does not help the experiment.
 
 ## Licence
 
