@@ -2,6 +2,8 @@
   "name": "minimal-harness",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
+  "description": "A small, self-hosted agent harness: a computer, not a toolbox",
   "type": "module",
   "scripts": {
     "typecheck": "tsc",
