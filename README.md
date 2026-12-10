@@ -1,8 +1,8 @@
 # Minimal Harness
 
-A side project. I want to learn how an agent behaves when it has almost no tools, only a computer and a place to run code, compared with the classic agent that has a long list of tools.
+How does an agent behave with a minimal toolset?
 
-This is a personal research project, not a framework and not a product. I build it in public, so the notes, the decisions and the dead ends are all here.
+Minimal Harness is an experiment: an agent with two tools, a computer and code execution, against the classic agent with a long list of tools. It is built in public, so the notes, the decisions and the dead ends are all here.
 
 ## The question
 
@@ -15,7 +15,7 @@ The other way is to give the model a computer:
 
 That is the full tool list. The model sees two tools, no matter how many MCP servers are connected. To do a task it writes a script, installs a program, or joins three tool calls in one piece of code and keeps the large results out of its context.
 
-What I want to find out:
+The open questions:
 
 - Does the agent with two tools complete the same tasks as the agent with many tools?
 - How does the context use and the number of model calls compare?
@@ -26,11 +26,11 @@ What I want to find out:
 
 The minimal agent works. This repository is that half of the experiment: a small CLI harness that runs the two-tool agent in a Docker sandbox.
 
-The comparison is not done yet. There is no classic many-tools agent in this repository, no task set and no numbers. That is the next part of the work, and I will write the results here.
+The comparison is not done yet. There is no classic many-tools agent in this repository, no task set and no numbers. That is the next part of the work, and the results will be here.
 
 Expect rough edges. There is no release, things change without notice, and all tests use a scripted model and not a real one.
 
-## What I built to ask the question
+## How it is built
 
 ```mermaid
 flowchart LR
@@ -55,9 +55,9 @@ flowchart LR
 - **Code runtime.** `eval` runs JavaScript in an isolated QuickJS runtime, in a worker thread.
 - **Tool gateway.** Eval code calls MCP tool servers through it. The gateway holds the tokens, so the model and its code never see them.
 - **Postgres.** Checkpoints, so a thread continues after a crash of the process.
-- **OpenTelemetry.** One trace for each run, so I can see and count what the agent did.
+- **OpenTelemetry.** One trace for each run, so that each action of the agent can be seen and counted.
 
-Three things turned out to be harder than the agent loop, and I find them the most interesting parts:
+Three things turned out to be harder than the agent loop:
 
 - **No second execution after a crash.** A command such as `git push` cannot be undone. After a crash the harness continues the thread but never runs an interrupted command again. It tells the model what is not known, and the model examines the sandbox and decides. ([ADR 0004](docs/adr/0004-no-second-execution-of-interrupted-tool-calls.md))
 - **Credentials away from code that the model wrote.** ([ADR 0003](docs/adr/0003-eval-in-code-runtime-with-tool-gateway.md))
@@ -110,7 +110,7 @@ More detail on each command, on crash and resume, on tool servers and on telemet
 
 ## Be careful
 
-This runs commands and code that a language model wrote. I run it on my own machine for experiments. Think before you run it near data that you care about.
+This runs commands and code that a language model wrote. Think before you run it near data that you care about.
 
 - A sandbox is a Docker container. A command in it runs as root in that container and has open outbound network access.
 - On Docker Desktop a sandbox can connect to the control API of the sandbox service, to Postgres and to Jaeger ([issue 34](https://github.com/stavelmashally/minimal-harness/issues/34)).
@@ -125,8 +125,8 @@ If you find a security problem, open an issue, or use the private report form of
 |---|---|
 | [docs/guide.md](docs/guide.md) | How each command behaves, with the limits and settings. |
 | [docs/adr/](docs/adr/) | The decisions, each with its reason. |
-| [docs/research/](docs/research/) | What I read and measured before I chose the parts. |
-| [docs/specs/minimal-harness-v1.md](docs/specs/minimal-harness-v1.md) | The spec that I wrote before the code. |
+| [docs/research/](docs/research/) | The reading and the measurements behind the choice of the parts. |
+| [docs/specs/minimal-harness-v1.md](docs/specs/minimal-harness-v1.md) | The spec, written before the code. |
 | [GLOSSARY.md](GLOSSARY.md) | The words that the code and the documents use. |
 
 ## Hack on it
@@ -150,7 +150,7 @@ pnpm test
 
 The tests need the Compose services and the secrets in `.env`. They connect to the fixed host ports of the Compose file (Postgres on 25432, OpenSandbox on 28090), so only one copy of the repository can run its services on a machine at a time. The test helper in `test/helpers/cli.ts` starts the CLI and collects its output. Use it for each new test. A kill test uses `test/helpers/kill.ts` too. It holds a model call open, stops the CLI with `SIGKILL`, and counts model calls and the side effects of commands.
 
-Ideas, questions and pull requests are welcome, but this is a side project: I answer when I have time, and I may say no to a change that does not help the experiment.
+Ideas, questions and pull requests are welcome.
 
 ## Licence
 

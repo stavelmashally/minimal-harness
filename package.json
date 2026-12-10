@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
-  "description": "A side project: an agent with two tools, a computer and code execution, to compare with the classic many-tools agent",
+  "description": "How does an agent behave with a minimal toolset? Two tools, a computer and code execution, against the classic many-tools agent",
   "type": "module",
   "scripts": {
     "typecheck": "tsc",
