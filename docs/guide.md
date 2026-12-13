@@ -198,7 +198,7 @@ Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` to add the content: t
 
 ## Configuration
 
-`harness.config.ts` sets the model, the sandbox image, the yield window, the limits (`maxModelCalls` and `evalTimeoutSeconds`) and the tool servers. If you change `sandbox.image`, also change the image that the `sandbox-images` service pulls in `compose.yaml`. Secrets and addresses come from environment variables. `.env.example` lists them.
+`harness.config.ts` sets the model, the sandbox image, the yield window, the limits (`maxModelCalls` and `evalTimeoutSeconds`) and the tool servers. The default sandbox image is `minimal-harness-sandbox:latest`, which the `sandbox-image` service in `compose.yaml` builds from `sandbox/Dockerfile`. It is Ubuntu 24.04 with Python 3, pip, venv, git and curl. To add a program, change `sandbox/Dockerfile`, then run `docker compose build sandbox-image`. To use a different image, change `sandbox.image`, and also add the image to the list that the `sandbox-images` service pulls in `compose.yaml`. A new image applies only to new sandboxes. Secrets and addresses come from environment variables. `.env.example` lists them.
 
 ## Security notes
 

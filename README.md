@@ -73,7 +73,7 @@ You need only Docker with Compose. You do not need Node.js.
 
 The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. For a clean start, run `./scripts/setup.sh` first, then `docker compose down --volumes`, then step 3. Compose needs `.env`, so `down` fails before step 1 when `.env` does not exist.
 
-The first start pulls the images. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger and a step that pulls the sandbox images. That step pulls only an image that is missing, so a registry fault does not stop a run when the images are on the machine.
+The first start pulls the images and builds the sandbox image. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger, a step that pulls the sandbox images and a step that builds the sandbox image from `sandbox/Dockerfile` (Ubuntu with Python, git and curl). The pull step pulls only an image that is missing, so a registry fault does not stop a run when the images are on the machine.
 
 Start a run:
 
