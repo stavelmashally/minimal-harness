@@ -135,6 +135,8 @@ If the sandbox is gone, the CLI writes the trajectory files and `final/MISSING`.
 
 The recorder replaces known credentials of eight or more characters in events and messages. The workspace copy keeps the original bytes. Check the files for sensitive data before you share the export.
 
+The recorder reads the Git commit and the image ID on the host if Git and Docker are available. In a container, you can pass `-e GIT_COMMIT="$(git rev-parse HEAD)"` and `-e SANDBOX_IMAGE_DIGEST="$(docker image inspect --format '{{.Id}}' minimal-harness-sandbox:latest)"` before `harness` in the run command. Use the image from your configuration. Unknown values are `null`.
+
 #### Read the times and cost
 
 Wall time includes the time between runs. Working time excludes these gaps. After a crash, the last saved event gives the last known time of the run. The actual stop time is unknown.

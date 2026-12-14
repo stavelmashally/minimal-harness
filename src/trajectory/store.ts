@@ -62,6 +62,14 @@ export class Recorder {
     this.threadId = threadId;
   }
 
+  async hasHistory() {
+    const { rowCount } = await this.pool.query(
+      "select 1 from trajectory_events where thread_id=$1 limit 1",
+      [this.threadId],
+    );
+    return rowCount === 1;
+  }
+
   private async compareInput(refs: string[], started: Date) {
     if (!this.previous) {
       const { rows } = await this.pool.query<{ refs: string[] }>(

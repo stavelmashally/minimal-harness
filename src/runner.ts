@@ -141,7 +141,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
   try {
     await setupSchema(pool, checkpointer);
     const threads = new ThreadStore(pool);
-    const thread =
+    let thread =
       intent.threadId === undefined ? undefined : await threads.findOpen(intent.threadId);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
     // The reader runs no code, so its code runtime has no bindings and never starts a worker.
@@ -157,6 +157,8 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     );
     if (claim.state === "running") throw busyError(threadId);
     lock = claim.lock;
+    // Another process can end the thread or replace its sandbox before we hold the lock.
+    if (thread) thread = await threads.findOpen(threadId);
     if (claim.state === "interrupted" && intent.kind === "new") {
       throw new UsageError(
         `Thread ${threadId} has an interrupted run. Use \`resume ${threadId}\` to continue it, or \`end ${threadId}\` to give it up.`,
@@ -187,11 +189,14 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     let failure: unknown;
     try {
       if (thread) await intents.recordInterruptions(callRecords);
-      if (!thread && intent.kind === "new")
+      if (!thread || !(await recorder.hasHistory()))
         await recorder.write({
           kind: "thread_started",
           source: "harness",
-          payload: { schema_version: "trajectory-v1", task_id: intent.taskId },
+          payload: {
+            schema_version: "trajectory-v1",
+            task_id: intent.kind === "new" ? intent.taskId : undefined,
+          },
         });
       await recorder.write({
         kind: "run_started",
@@ -201,7 +206,9 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
           system_prompt: systemPrompt(config.sandbox.yieldSeconds, gateway.servers()),
           tool_definitions: [
             readerRuntime.evalTool,
-            ...(createFilesystemMiddleware().tools ?? []).filter((t) => t.name === "execute"),
+            ...(createFilesystemMiddleware({ tools: ["read_file", "execute"] }).tools ?? []).filter(
+              (t) => t.name === "execute",
+            ),
           ].map((t) => convertToOpenAITool(t)),
         },
       });
@@ -210,6 +217,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       const setupStart = new Date();
       const acquired = await acquireSandbox(config.sandbox, thread?.sandboxId);
       backend = acquired.backend;
+      if (acquired.kind === "created") await threads.bind(threadId, backend.id);
       await recorder.write(
         {
           kind: "sandbox_setup",
@@ -245,7 +253,6 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         toolServers: gateway.servers(),
       });
       const graphConfig = { configurable: { thread_id: threadId } };
-      if (acquired.kind === "created") await threads.bind(threadId, backend.id);
       if (acquired.kind === "replaced") {
         // A resume has no new user message to carry the notice, so the notice goes into the
         // checkpoint first. The thread is rebound after that: a crash in between makes the

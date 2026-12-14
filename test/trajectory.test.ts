@@ -169,6 +169,10 @@ test("export restores the prompt, tool definitions and one MiB of output", async
   const { events, summary } = await exported(run.threadId!);
   const start = events.find((e) => e.kind === "run_started")!.payload;
   assert.equal(start.tool_definitions.length, 2);
+  assert.match(start.package_versions.pg!, /^\d+\.\d+\.\d+$/);
+  assert.equal(start.package_versions.deepagents, "1.17.1");
+  assert.equal(start.sandbox_image, "ubuntu:24.04");
+  assert.match(start.config_hash, /^[a-f0-9]{64}$/);
   const calls = events.filter((e) => e.kind === "model_call");
   assert.equal(calls.length, 2);
   for (const call of calls) {

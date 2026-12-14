@@ -20,7 +20,7 @@ export function summarize(events: Event[]) {
   const execute: Interval[] = [],
     evaluation: Interval[] = [];
   const gateway: { interval: Interval; parent: Interval }[] = [];
-  const actions = new Map<string, { interval: Interval; run: Interval }>();
+  const actions = new Map<string, { interval: Interval; run: Interval; observed: boolean }>();
   const cost = { provider: 0, computed: 0, model_calls_without_cost: 0 };
   const tokens = { input: 0, output: 0, cached_input: 0, cache_write: 0, reasoning: 0 };
   const counts = {
@@ -55,7 +55,7 @@ export function summarize(events: Event[]) {
         counts[event.payload.tool]++;
         const interval: Interval = [start, start];
         (event.payload.tool === "execute" ? execute : evaluation).push(interval);
-        actions.set(event.tool_call_id!, { interval, run: run! });
+        actions.set(event.tool_call_id!, { interval, run: run!, observed: false });
         break;
       }
       case "gateway_call": {
@@ -66,8 +66,10 @@ export function summarize(events: Event[]) {
       }
       case "observation": {
         const action = actions.get(event.tool_call_id!);
-        if (action) action.interval[1] = end;
-        actions.delete(event.tool_call_id!);
+        if (action) {
+          action.interval[1] = end;
+          action.observed = true;
+        }
         break;
       }
       case "action_interrupted":
@@ -96,7 +98,7 @@ export function summarize(events: Event[]) {
     }
   }
   // After a kill the last durable event is the last known time in the run.
-  for (const { interval, run } of actions.values()) interval[1] = run[1];
+  for (const { interval, run, observed } of actions.values()) if (!observed) interval[1] = run[1];
   const work = duration(working);
   return {
     schema_version: first.payload.schema_version,
