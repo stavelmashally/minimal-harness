@@ -406,7 +406,7 @@ describe("a thread with an interrupted run", () => {
 });
 
 describe("a thread with a run in progress", () => {
-  test("run --thread, resume and end are refused, and the run is not harmed", async () => {
+  test("run --thread, resume, export and end are refused, and the run is not harmed", async () => {
     const scene = killScene();
     const script: Script = [execute(countEffect("counter.txt")), scene.heldStep({ text: "Done." })];
     const { cli: running, threadId } = await startHeldRun(scene, script, 1);
@@ -415,6 +415,7 @@ describe("a thread with a run in progress", () => {
       runCli(["run", "more", "--thread", threadId], { script, env: scene.env, ...HANG_LIMIT }),
       runCli(["resume", threadId], { script, env: scene.env, ...HANG_LIMIT }),
       runCli(["end", threadId], { script, ...HANG_LIMIT }),
+      runCli(["export", threadId], { script, ...HANG_LIMIT }),
     ]);
 
     for (const refusal of refusals) {

@@ -342,7 +342,9 @@ Tested on 2026-12-14 with Node 26.9.0, deepagents 1.17.1, langchain 1.6.10,
 - **Measured.** A scripted step with `failTimes: 1` and two attempts gave
   `handleChatModelStart(A)`, `handleLLMError(A)`, `handleChatModelStart(B)`
   and `handleLLMEnd(B)`. The starts had the same parent run ID and graph
-  step 5. Count starts for each parent. Match each end by its own run ID.
+  step 5. Match each end by its own run ID. Increase the attempt number
+  only after a failure with the same parent. The compaction test showed
+  that a successful summary can share a parent with the next inference.
   The scripted message ID had the prefix `run-`. It is a local ID.
 - **Read source.** In `@langchain/openrouter/dist/chat_models/index.js`,
   `_generate` returns the raw usage as `llmOutput.tokenUsage`.

@@ -227,7 +227,9 @@ test("Deep Agents summarization changes the input and records compaction", async
   assert.ok(summary.counts.compactions > 0);
   const index = events.findIndex((e) => e.kind === "compaction");
   assert.equal(events[index + 1]?.kind, "model_call");
-  const last = events.filter((e) => e.kind === "model_call").at(-1)!;
+  const models = events.filter((e) => e.kind === "model_call");
+  assert.ok(models.every((e) => e.payload.attempt === 1));
+  const last = models.at(-1)!;
   assert.ok(JSON.stringify(last.payload.input).includes("summarization"));
 });
 

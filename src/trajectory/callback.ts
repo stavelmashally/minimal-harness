@@ -12,9 +12,9 @@ export class ModelRecorder extends BaseCallbackHandler {
   private readonly recorder: Recorder;
   private readonly pending = new Map<
     string,
-    { started: Date; attempt: number; input: unknown[] }
+    { started: Date; attempt: number; input: unknown[]; parent: string }
   >();
-  private readonly attempts = new Map<string, number>();
+  private readonly failures = new Map<string, number>();
   count = 0;
   finalAnswer?: string;
 
@@ -27,11 +27,11 @@ export class ModelRecorder extends BaseCallbackHandler {
 
   override handleChatModelStart(_: unknown, messages: BaseMessage[][], id: string, parent = id) {
     this.recorder.abort.signal.throwIfAborted();
-    const attempt = (this.attempts.get(parent) ?? 0) + 1;
-    this.attempts.set(parent, attempt);
+    const attempt = (this.failures.get(parent) ?? 0) + 1;
     this.pending.set(id, {
       started: new Date(),
       attempt,
+      parent,
       input: (messages[0] ?? []).map((m) => m.toDict()),
     });
     this.finalAnswer = undefined;
@@ -76,15 +76,19 @@ export class ModelRecorder extends BaseCallbackHandler {
     });
   }
 
-  override handleLLMError(error: Error & { usage?: RawUsage }, id: string) {
+  override handleLLMError(
+    error: Error & { usage?: RawUsage; metadata?: { usage?: RawUsage } },
+    id: string,
+  ) {
+    const usage = error.usage ?? error.metadata?.usage;
     return this.finish(id, {
       status: "error",
       error: error.message,
       output: null,
       finish_reason: null,
       response_id: null,
-      usage: usageOf(error.usage),
-      cost: costOf(error.usage?.cost, null, undefined),
+      usage: usageOf(usage),
+      cost: costOf(usage?.cost, null, undefined),
     });
   }
 
@@ -92,6 +96,9 @@ export class ModelRecorder extends BaseCallbackHandler {
     const start = this.pending.get(id);
     if (!start) return;
     this.pending.delete(id);
+    // A summary and the next inference can share a parent without being retries.
+    if (fields.status === "error") this.failures.set(start.parent, start.attempt);
+    else this.failures.delete(start.parent);
     await this.recorder.write(
       {
         kind: "model_call",

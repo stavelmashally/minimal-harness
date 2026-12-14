@@ -6,11 +6,15 @@ type Run = Extract<Event, { kind: "run_started" }>;
 type Result = Extract<Event, { kind: "observation" | "action_interrupted" }>;
 
 function stepsOf(events: Event[]) {
+  const owners = new Map<string, string>();
+  let latestModel: string | undefined;
   const results = new Map<string, Result>();
   const gateway = new Map<string, unknown[]>();
   for (const event of events) {
+    if (event.kind === "model_call") latestModel = event.event_id;
     const id = event.tool_call_id;
     if (!id) continue;
+    if (event.kind === "action" && latestModel) owners.set(id, latestModel);
     if (event.kind === "observation" || event.kind === "action_interrupted") results.set(id, event);
     if (event.kind === "gateway_call") {
       const calls = gateway.get(id) ?? [];
@@ -46,7 +50,8 @@ function stepsOf(events: Event[]) {
       function_name: call.name,
       arguments: call.args,
     }));
-    const observations = tools.flatMap(({ tool_call_id }) => {
+    const executed = tools.filter((t) => owners.get(t.tool_call_id) === event.event_id);
+    const observations = executed.flatMap(({ tool_call_id }) => {
       const result = results.get(tool_call_id);
       if (!result) return [];
       const content =
@@ -77,7 +82,7 @@ function stepsOf(events: Event[]) {
         status,
         attempt,
         error,
-        gateway_calls: tools.flatMap((t) => gateway.get(t.tool_call_id) ?? []),
+        gateway_calls: executed.flatMap((t) => gateway.get(t.tool_call_id) ?? []),
       },
     });
   }
