@@ -108,6 +108,47 @@ The image holds a copy of `examples/`. After you change a script or add one, bui
 
 More detail on each command, on crash and resume, on tool servers and on telemetry is in the [guide](docs/guide.md).
 
+### Export a task for a grader
+
+1. Start a new thread. The optional `--task` value identifies the dataset item. You cannot use it with `--thread`.
+
+   ```sh
+   docker compose run --rm harness run "Write hello to hello.txt" --task hello
+   ```
+
+2. Wait for the run to stop. Copy the thread ID from the CLI output.
+3. Before you use `end`, export the thread. Replace `THREAD_ID` with the ID that you copied.
+
+   ```sh
+   mkdir -p exports
+   docker compose run --rm -v "$PWD/exports:/exports" harness export THREAD_ID --out /exports
+   ```
+
+The CLI writes the files to `exports/THREAD_ID/` on the host. The export holds the thread lock. A run, a resume, or another export cannot start on that thread during the copy.
+
+- `events.jsonl` contains the events in order. Each model call includes its input messages and their SHA-256 hashes. An observation includes the full result, even if the model received shorter text.
+- `summary.json` gives the task ID, the last outcome, the counts, the token use, the cost in USD, and the times in milliseconds.
+- `trajectory.json` contains the whole thread in [ATIF v1.8](https://docs.harborframework.com/agents/atif). For a thread with several runs, `runs/1.json` starts a second view. Each file in this view links to the next run with `continued_trajectory_ref`.
+- `final/workspace.tar.gz` contains the files in `/workspace` at export time. Background commands can still change them. `final/files.tsv` lists the relative path, byte count, and SHA-256 hash of each regular file in the archive. The paths use JSON escapes.
+
+If the sandbox is gone, the CLI writes the trajectory files and `final/MISSING`. It exits with code 1. The `end` command keeps the trajectory in Postgres.
+
+The recorder replaces known credentials of eight or more characters in events and messages. The workspace copy keeps the original bytes. Check the files for sensitive data before you share the export.
+
+#### Read the times and cost
+
+Wall time includes the time between runs. Working time excludes these gaps. After a crash, the last saved event gives the last known time of the run. The actual stop time is unknown.
+
+Setup time is part of working time. Gateway time is part of eval time. The calculation counts overlapping intervals once in each category. It subtracts the combined intervals once to get the harness time.
+
+The recorder uses the cost from OpenRouter first. To estimate the cost of successful calls that have no price, add a `priceTable` for the configured model to `harness.config.ts`. Use USD per million tokens. Replace these example rates and the date with the rates and date for your model.
+
+```ts
+priceTable: { date: "2026-12-01", input: 2, output: 4, cachedInput: 1, cacheWrite: 3 },
+```
+
+The default rate for a cache read or write is the input rate. A failed attempt has a cost only if the provider reports it. If any cost is unknown, `cost_usd.total` is `null`. The summary gives the known amounts by source and the count in `model_calls_without_cost`.
+
 ## Be careful
 
 This runs commands and code that a language model wrote. Think before you run it near data that you care about.

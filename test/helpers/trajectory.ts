@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,5 +18,21 @@ export async function exported(threadId: string) {
     .split("\n")
     .map((line) => JSON.parse(line));
   const summary: ReturnType<typeof summarize> = JSON.parse(read("summary.json"));
-  return { events, summary, read, dir };
+  const atif = JSON.parse(read("trajectory.json"));
+  assert.equal(atif.schema_version, "ATIF-v1.8");
+  assert.equal(atif.session_id, threadId);
+  assert.equal(atif.final_metrics.total_steps, atif.steps.length);
+  assert.deepEqual(atif.final_metrics.extra, summary);
+  if (process.env.HARBOR_PYTHON) {
+    for (const file of [
+      "trajectory.json",
+      ...atif.extra.runs.map((run: { path: string }) => run.path),
+    ])
+      execFileSync(process.env.HARBOR_PYTHON, [
+        "-m",
+        "harbor.utils.trajectory_validator",
+        join(dir, file),
+      ]);
+  }
+  return { events, summary, read, dir, atif };
 }

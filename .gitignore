@@ -37,3 +37,6 @@ Thumbs.db
 .audit/
 .scratch/
 todo.md
+
+# Local trajectory exports
+/exports/

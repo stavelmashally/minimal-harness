@@ -87,7 +87,9 @@ describe("an execute call that the harness stopped in is not run again (kill tes
     await crash(cli);
 
     const resumed = await resumeToEnd(threadId, script);
-    const { events, summary } = await exported(threadId);
+    const { events, summary, read } = await exported(threadId);
+    assert.equal(JSON.parse(read("runs/1.json")).continued_trajectory_ref, "2.json");
+    assert.ok(JSON.parse(read("runs/2.json")).steps.length);
     assert.deepEqual(
       events
         .filter((e) => e.kind === "run_started" || e.tool_call_id)

@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startTestToolServer } from "./helpers/mcp-server.ts";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -43,7 +48,8 @@ test("export keeps each attempt, the task and the run times", async () => {
   assert.ok(Object.values(summary.latency_ms).every((t) => t >= 0));
   assert.ok(summary.latency_ms.working <= summary.latency_ms.wall);
   const again = await exported(id);
-  for (const file of ["events.jsonl", "summary.json"]) assert.equal(again.read(file), read(file));
+  for (const file of ["events.jsonl", "summary.json", "trajectory.json", "final/files.tsv"])
+    assert.equal(again.read(file), read(file));
   assert.equal((await runCli(["run", "again", "--task", "two", "--thread", id])).exitCode, 2);
 });
 
@@ -131,7 +137,9 @@ test("parallel gateway calls belong to their eval and share elapsed time", async
       env: { TEST_TOKEN: token },
     });
     assert.equal(result.exitCode, 0, result.stderr);
-    const { events, summary } = await exported(result.threadId!);
+    const { events, summary, atif } = await exported(result.threadId!);
+    assert.equal(atif.steps[1].extra.gateway_calls.length, 2);
+    assert.equal(atif.steps[1].observation.results[0].source_call_id, "call_0_0");
     const calls = events.filter((e) => e.kind === "gateway_call");
     assert.equal(server.toolCalls().length, 2);
     assert.equal(summary.counts.gateway_calls, 2);
@@ -195,7 +203,7 @@ test("known credentials are absent from events and message blobs", async () => {
   });
   assert.equal(result.exitCode, 0, result.stderr);
   const { read } = await exported(result.threadId!);
-  for (const file of ["events.jsonl", "summary.json"]) {
+  for (const file of ["events.jsonl", "summary.json", "trajectory.json", "final/files.tsv"]) {
     assert.ok(!read(file).includes(token));
     assert.ok(!read(file).includes(key));
   }
@@ -264,4 +272,39 @@ test("missing prices keep the task cost unknown", async () => {
   const { summary } = await exported(result.threadId!);
   assert.equal(summary.cost_usd.model_calls_without_cost, 1);
   assert.equal(summary.cost_usd.total, null);
+});
+
+test("export hashes each archived file and keeps the trajectory after end", async () => {
+  const result = await runCli(["run", "save"], {
+    script: [
+      {
+        toolCalls: [
+          { name: "execute", args: { command: "printf hello > 'two words'; printf abc > .first" } },
+        ],
+      },
+      { text: "ok" },
+    ],
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const id = result.threadId!;
+  const { dir, read } = await exported(id);
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  assert.equal(
+    read("final/files.tsv"),
+    `.first\t3\t${hash("abc")}\ntwo words\t5\t${hash("hello")}\n`,
+  );
+  assert.equal(
+    execFileSync("tar", ["-xOzf", join(dir, "final/workspace.tar.gz"), "./two words"], {
+      encoding: "utf8",
+    }),
+    "hello",
+  );
+  const end = await runCli(["end", id]);
+  assert.equal(end.exitCode, 0, end.stderr);
+  const out = mkdtempSync(join(tmpdir(), "missing-"));
+  const missing = await runCli(["export", id, "--out", out]);
+  assert.equal(missing.exitCode, 1);
+  assert.match(readFileSync(join(out, id, "final/MISSING"), "utf8"), /sandbox/);
+  for (const file of ["events.jsonl", "summary.json", "trajectory.json"])
+    assert.equal(readFileSync(join(out, id, file), "utf8"), read(file));
 });

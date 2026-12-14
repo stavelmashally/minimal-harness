@@ -368,6 +368,19 @@ class OpenSandboxBackend extends BaseSandbox {
     }
   }
 
+  async *archive() {
+    const path = `/tmp/workspace-${randomUUID()}.tar.gz`;
+    try {
+      const result = await this.sandbox.commands.run(
+        `tar --sort=name --hard-dereference -czf ${path} -C ${WORKSPACE} .`,
+      );
+      if (result.error) throw new Error("Cannot archive the workspace. " + result.error.value);
+      yield* this.sandbox.files.readBytesStream(path);
+    } finally {
+      await this.sandbox.files.deleteFiles([path]).catch(() => undefined);
+    }
+  }
+
   async execute(command: string): Promise<ExecuteResponse> {
     return render(await this.processManager.run(command), this.yieldSeconds);
   }
@@ -428,7 +441,7 @@ async function createSandbox(config: SandboxConfig): Promise<SandboxBackend> {
 }
 
 /** The backend of an existing sandbox, or undefined when the sandbox is gone. */
-async function connectSandbox(
+export async function connectSandbox(
   config: SandboxConfig,
   sandboxId: string,
 ): Promise<SandboxBackend | undefined> {
