@@ -76,6 +76,7 @@ export default defineConfig({
 export function startCli(args: string[], options: CliOptions = {}): RunningCli {
   const env: NodeJS.ProcessEnv = { ...process.env, ...serviceEnv };
   delete env.HARNESS_CONFIG;
+  delete env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT;
   Object.assign(env, options.env);
   if (options.script) {
     env.HARNESS_CONFIG = writeScriptedConfig(
