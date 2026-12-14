@@ -38,6 +38,7 @@ export function runMetadata(
     requestTimeoutSeconds,
     limits: config.limits,
     toolServers: config.toolServers,
+    priceTable: config.priceTable,
   };
   return {
     mode,

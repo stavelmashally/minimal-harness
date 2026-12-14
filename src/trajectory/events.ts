@@ -24,7 +24,10 @@ export interface ModelCall {
   finish_reason: string | null;
   response_id: string | null;
   usage: Usage | null;
-  cost: null;
+  cost:
+    | { usd: number; source: "provider" }
+    | { usd: number; source: "computed"; price_table_date: string }
+    | null;
 }
 
 export interface RunStart {

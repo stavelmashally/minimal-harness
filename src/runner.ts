@@ -171,7 +171,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     yield { type: "run_started", threadId };
     const runTrace = startRunTrace(threadId, interrupted);
     const recorder = new Recorder(pool, threadId, config);
-    const models = new ModelRecorder(recorder);
+    const models = new ModelRecorder(recorder, config.priceTable);
     const intents = new IntentRecords(pool, recorder);
     const callRecords = new CallRecords(pool, recorder);
     gateway = createToolGateway({

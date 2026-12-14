@@ -34,7 +34,17 @@ const stepSchema = z
     failTimes: z.number().int().positive().optional(),
     /** The failure is not transient, so a retry cannot help. */
     failPermanently: z.boolean().optional(),
-    usage: z.object({ inputTokens: z.number().int(), outputTokens: z.number().int() }).optional(),
+    usage: z
+      .object({
+        inputTokens: z.number().int().nonnegative(),
+        outputTokens: z.number().int().nonnegative(),
+        cachedInputTokens: z.number().int().nonnegative().optional(),
+        cacheWriteTokens: z.number().int().nonnegative().optional(),
+        reasoningTokens: z.number().int().nonnegative().optional(),
+        cost: z.number().nonnegative().optional(),
+      })
+      .optional(),
+    failureCost: z.number().nonnegative().optional(),
   })
   .refine((step) => step.text !== undefined || (step.toolCalls?.length ?? 0) > 0, {
     message: "a step needs text or tool calls",
@@ -116,6 +126,8 @@ export class ScriptedChatModel extends BaseChatModel {
     if (step.failTimes !== undefined && failed < step.failTimes) {
       failedAttempts.set(index, failed + 1);
       const fault = new Error(`The scripted model fails on purpose (attempt ${failed + 1}).`);
+      if (step.failureCost !== undefined)
+        Object.assign(fault, { usage: { cost: step.failureCost } });
       throw step.failPermanently ? stampRetryable(fault, false) : fault;
     }
     if (step.expectTools !== undefined) {
@@ -177,6 +189,20 @@ export class ScriptedChatModel extends BaseChatModel {
         finish_reason: (step.toolCalls?.length ?? 0) > 0 ? "tool_calls" : "stop",
       },
     });
-    return { generations: [{ message, text: step.text ?? "" }] };
+    return {
+      generations: [{ message, text: step.text ?? "" }],
+      llmOutput: {
+        tokenUsage: {
+          prompt_tokens: usage.inputTokens,
+          completion_tokens: usage.outputTokens,
+          cost: step.usage?.cost,
+          prompt_tokens_details: {
+            cached_tokens: step.usage?.cachedInputTokens,
+            cache_write_tokens: step.usage?.cacheWriteTokens,
+          },
+          completion_tokens_details: { reasoning_tokens: step.usage?.reasoningTokens },
+        },
+      },
+    };
   }
 }

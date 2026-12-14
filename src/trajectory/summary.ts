@@ -21,6 +21,7 @@ export function summarize(events: Event[]) {
     evaluation: Interval[] = [];
   const gateway: { interval: Interval; parent: Interval }[] = [];
   const actions = new Map<string, { interval: Interval; run: Interval }>();
+  const cost = { provider: 0, computed: 0, model_calls_without_cost: 0 };
   const tokens = { input: 0, output: 0, cached_input: 0, cache_write: 0, reasoning: 0 };
   const counts = {
     model_calls: 0,
@@ -79,6 +80,9 @@ export function summarize(events: Event[]) {
         model.push([start, end]);
         counts.model_calls++;
         if (event.payload.status === "error") counts.failed_model_calls++;
+        const charge = event.payload.cost;
+        if (charge) cost[charge.source] += charge.usd;
+        else cost.model_calls_without_cost++;
         const usage = event.payload.usage;
         if (usage) {
           tokens.input += usage.input_tokens;
@@ -116,10 +120,8 @@ export function summarize(events: Event[]) {
       harness: Math.max(0, work - duration([...setup, ...model, ...execute, ...evaluation])),
     },
     cost_usd: {
-      total: null,
-      provider: 0,
-      computed: 0,
-      model_calls_without_cost: counts.model_calls,
+      ...cost,
+      total: cost.model_calls_without_cost ? null : cost.provider + cost.computed,
     },
     tokens,
     counts,

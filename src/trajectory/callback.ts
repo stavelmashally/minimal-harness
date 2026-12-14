@@ -2,6 +2,8 @@ import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import type { BaseMessage } from "@langchain/core/messages";
 import { AIMessage } from "@langchain/core/messages";
 import type { ChatGeneration, LLMResult } from "@langchain/core/outputs";
+import { costOf, usageOf, type RawUsage } from "./cost.ts";
+import type { Config } from "../config.ts";
 import type { ModelCall } from "./events.ts";
 import type { Recorder } from "./store.ts";
 
@@ -16,9 +18,11 @@ export class ModelRecorder extends BaseCallbackHandler {
   count = 0;
   finalAnswer?: string;
 
-  constructor(recorder: Recorder) {
+  private readonly prices: Config["priceTable"];
+  constructor(recorder: Recorder, prices: Config["priceTable"]) {
     super({ raiseError: true });
     this.recorder = recorder;
+    this.prices = prices;
   }
 
   override handleChatModelStart(_: unknown, messages: BaseMessage[][], id: string, parent = id) {
@@ -37,7 +41,19 @@ export class ModelRecorder extends BaseCallbackHandler {
     const generation = result.generations[0]?.[0] as ChatGeneration | undefined;
     const message = generation?.message;
     const ai = AIMessage.isInstance(message) ? message : undefined;
+    const raw: RawUsage | undefined = result.llmOutput?.tokenUsage;
     const usage = ai?.usage_metadata;
+    const tokens =
+      usageOf(raw) ??
+      (usage
+        ? {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_input_tokens: usage.input_token_details?.cache_read ?? 0,
+            cache_write_tokens: usage.input_token_details?.cache_creation ?? 0,
+            reasoning_tokens: usage.output_token_details?.reasoning ?? 0,
+          }
+        : null);
     const meta = message?.response_metadata as { finish_reason?: string } | undefined;
     const text = message?.text ?? generation?.text ?? "";
     if (!ai?.tool_calls?.length) this.finalAnswer = text;
@@ -47,33 +63,28 @@ export class ModelRecorder extends BaseCallbackHandler {
       output: {
         text,
         reasoning:
-          ai?.additional_kwargs.reasoning ?? ai?.additional_kwargs.reasoning_content ?? null,
+          ai?.additional_kwargs.reasoning ??
+          ai?.additional_kwargs.reasoning_content ??
+          ai?.additional_kwargs.reasoning_details ??
+          null,
         tool_calls: ai?.tool_calls ?? [],
       },
       finish_reason: meta?.finish_reason ?? generation?.generationInfo?.finish_reason ?? null,
       response_id: message?.id?.startsWith("run-") ? null : (message?.id ?? null),
-      usage: usage
-        ? {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cached_input_tokens: usage.input_token_details?.cache_read ?? 0,
-            cache_write_tokens: usage.input_token_details?.cache_creation ?? 0,
-            reasoning_tokens: usage.output_token_details?.reasoning ?? 0,
-          }
-        : null,
-      cost: null,
+      usage: tokens,
+      cost: costOf(raw?.cost, tokens, this.prices),
     });
   }
 
-  override handleLLMError(error: Error, id: string) {
+  override handleLLMError(error: Error & { usage?: RawUsage }, id: string) {
     return this.finish(id, {
       status: "error",
       error: error.message,
       output: null,
       finish_reason: null,
       response_id: null,
-      usage: null,
-      cost: null,
+      usage: usageOf(error.usage),
+      cost: costOf(error.usage?.cost, null, undefined),
     });
   }
 

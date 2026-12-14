@@ -222,3 +222,46 @@ test("Deep Agents summarization changes the input and records compaction", async
   const last = events.filter((e) => e.kind === "model_call").at(-1)!;
   assert.ok(JSON.stringify(last.payload.input).includes("summarization"));
 });
+
+test("cost includes billed failures, provider charges and dated fallback prices", async () => {
+  const result = await runCli(["run", "sum"], {
+    script: [
+      {
+        failTimes: 1,
+        failureCost: 0.01,
+        usage: { inputTokens: 5, outputTokens: 4, cost: 0.02, reasoningTokens: 3 },
+        toolCalls: [{ name: "eval", args: { code: "2" } }],
+      },
+      {
+        text: "ok",
+        usage: { inputTokens: 100, outputTokens: 10, cachedInputTokens: 30, cacheWriteTokens: 20 },
+      },
+    ],
+    priceTable: { date: "2026-12-01", input: 2, output: 4, cachedInput: 1, cacheWrite: 3 },
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const { events, summary } = await exported(result.threadId!);
+  assert.deepEqual(
+    events.filter((e) => e.kind === "model_call").map((e) => e.payload.cost),
+    [
+      { source: "provider", usd: 0.01 },
+      { source: "provider", usd: 0.02 },
+      { source: "computed", price_table_date: "2026-12-01", usd: 0.00023 },
+    ],
+  );
+  assert.equal(summary.cost_usd.total, 0.03 + 0.00023);
+  assert.deepEqual(summary.tokens, {
+    input: 105,
+    output: 14,
+    cached_input: 30,
+    cache_write: 20,
+    reasoning: 3,
+  });
+});
+test("missing prices keep the task cost unknown", async () => {
+  const result = await runCli(["run", "sum"], { script: [{ text: "ok" }] });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const { summary } = await exported(result.threadId!);
+  assert.equal(summary.cost_usd.model_calls_without_cost, 1);
+  assert.equal(summary.cost_usd.total, null);
+});
