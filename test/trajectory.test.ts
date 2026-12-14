@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,28 +54,49 @@ test("export keeps each attempt, the task and the run times", async () => {
   assert.equal((await runCli(["run", "again", "--task", "two", "--thread", id])).exitCode, 2);
 });
 
-test("a failed model event write stops the run", async () => {
-  const db = await createFreshDatabase();
-  const pool = new pg.Pool({ connectionString: db.url });
-  await withCleanup(
-    async () => {
-      await setupSchema(pool, new PostgresSaver(pool));
-      await pool.query(
-        "alter table trajectory_events add constraint reject_model check (kind <> 'model_call')",
-      );
-      const result = await runCli(["run", "answer"], {
-        script: [{ text: "ok" }],
-        env: { DATABASE_URL: db.url },
-      });
-      assert.equal(result.exitCode, 1, result.stderr);
-      assert.match(result.stdout, /state: failed/);
-      assert.match(result.stderr, /Cannot write the trajectory event model_call/);
-    },
-    destroyTrackedSandboxes,
-    () => pool.end(),
-    db.drop,
-  );
-});
+for (const kind of ["model_call", "action", "observation", "gateway_call"]) {
+  test(`a failed ${kind} write stops the run`, async () => {
+    const token = "trajectory-test-credential";
+    const db = await createFreshDatabase();
+    const pool = new pg.Pool({ connectionString: db.url });
+    const server = await startTestToolServer({ token, name: "docs" });
+    await withCleanup(
+      async () => {
+        await setupSchema(pool, new PostgresSaver(pool));
+        await pool.query(
+          `alter table trajectory_events add constraint reject_event check (kind <> '${kind}')`,
+        );
+        const result = await runCli(["run", "answer"], {
+          script: [
+            {
+              toolCalls: [{ name: "eval", args: { code: 'await tools.docs.echo({text:"once"})' } }],
+            },
+            { text: "unexpected continuation" },
+          ],
+          toolServers: [
+            {
+              name: "docs",
+              url: server.url,
+              tools: ["echo"],
+              tokenEnv: "TEST_TOKEN",
+              description: "Docs",
+            },
+          ],
+          env: { DATABASE_URL: db.url, TEST_TOKEN: token },
+        });
+        assert.equal(result.exitCode, 1, result.stderr);
+        assert.match(result.stdout, /state: failed/);
+        assert.doesNotMatch(result.stdout, /unexpected continuation/);
+        assert.match(result.stderr, new RegExp(`Cannot write the trajectory event ${kind}`));
+        assert.equal(server.toolCalls().length, kind === "model_call" || kind === "action" ? 0 : 1);
+      },
+      () => server.close(),
+      destroyTrackedSandboxes,
+      () => pool.end(),
+      db.drop,
+    );
+  });
+}
 
 test("actions and observations share tool call IDs", async () => {
   const run = await runCli(["run", "work"], {
@@ -206,7 +228,9 @@ test("known credentials are absent from events and message blobs", async () => {
     env: { TEST_TOKEN: token, OPENROUTER_API_KEY: key },
   });
   assert.equal(result.exitCode, 0, result.stderr);
-  const { read } = await exported(result.threadId!);
+  const { read, dir } = await exported(result.threadId!);
+  const workspace = gunzipSync(readFileSync(join(dir, "final/workspace.tar.gz")));
+  assert.ok(!workspace.includes(token) && !workspace.includes(key));
   for (const file of ["events.jsonl", "summary.json", "trajectory.json", "final/files.tsv"]) {
     assert.ok(!read(file).includes(token));
     assert.ok(!read(file).includes(key));
@@ -254,7 +278,9 @@ test("cost includes billed failures, provider charges and dated fallback prices"
     priceTable: { date: "2026-12-01", input: 2, output: 4, cachedInput: 1, cacheWrite: 3 },
   });
   assert.equal(result.exitCode, 0, result.stderr);
-  const { events, summary } = await exported(result.threadId!);
+  const { events, summary, atif } = await exported(result.threadId!);
+  assert.equal(atif.steps[1].metrics.cost_usd, 0.01);
+  assert.equal(atif.final_metrics.total_cost_usd, summary.cost_usd.total);
   assert.deepEqual(
     events.filter((e) => e.kind === "model_call").map((e) => e.payload.cost),
     [
