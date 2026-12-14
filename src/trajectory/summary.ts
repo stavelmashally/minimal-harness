@@ -17,6 +17,9 @@ export function summarize(events: Event[]) {
   const working: Interval[] = [],
     setup: Interval[] = [],
     model: Interval[] = [];
+  const execute: Interval[] = [],
+    evaluation: Interval[] = [];
+  const actions = new Map<string, { interval: Interval; run: Interval }>();
   const tokens = { input: 0, output: 0, cached_input: 0, cache_write: 0, reasoning: 0 };
   const counts = {
     model_calls: 0,
@@ -32,7 +35,8 @@ export function summarize(events: Event[]) {
   for (const event of events) {
     const start = event.started_at.getTime(),
       end = event.ended_at?.getTime() ?? start;
-    if (run && event.kind !== "run_started") run[1] = Math.max(run[1], end);
+    if (run && event.kind !== "run_started" && event.kind !== "action_interrupted")
+      run[1] = Math.max(run[1], end);
     switch (event.kind) {
       case "run_started":
         run = [start, start];
@@ -44,6 +48,22 @@ export function summarize(events: Event[]) {
         break;
       case "sandbox_setup":
         setup.push([start, end]);
+        break;
+      case "action": {
+        counts[event.payload.tool]++;
+        const interval: Interval = [start, start];
+        (event.payload.tool === "execute" ? execute : evaluation).push(interval);
+        actions.set(event.tool_call_id!, { interval, run: run! });
+        break;
+      }
+      case "observation": {
+        const action = actions.get(event.tool_call_id!);
+        if (action) action.interval[1] = end;
+        actions.delete(event.tool_call_id!);
+        break;
+      }
+      case "action_interrupted":
+        counts.interrupted_actions++;
         break;
       case "model_call": {
         model.push([start, end]);
@@ -61,6 +81,8 @@ export function summarize(events: Event[]) {
       }
     }
   }
+  // After a kill the last durable event is the last known time in the run.
+  for (const { interval, run } of actions.values()) interval[1] = run[1];
   const work = duration(working);
   return {
     schema_version: first.payload.schema_version,
@@ -73,10 +95,10 @@ export function summarize(events: Event[]) {
       working: work,
       setup: duration(setup),
       model: duration(model),
-      execute: 0,
-      eval: 0,
+      execute: duration(execute),
+      eval: duration(evaluation),
       gateway: 0,
-      harness: Math.max(0, work - duration([...setup, ...model])),
+      harness: Math.max(0, work - duration([...setup, ...model, ...execute, ...evaluation])),
     },
     cost_usd: {
       total: null,

@@ -1,3 +1,4 @@
+import type { RecordedCall } from "../call-records.ts";
 import type { Config } from "../config.ts";
 import type { RunOutcome } from "../types.ts";
 
@@ -39,6 +40,15 @@ export interface RunStart {
   limits: Config["limits"];
 }
 
+export type Action = { tool: "execute"; command: string } | { tool: "eval"; code: string };
+export interface Observation {
+  output: string;
+  exit_code: number | null;
+  background: { command_id: string; log_path: string } | null;
+  truncated: boolean;
+  error: string | null;
+}
+
 type Entry<K, S, P> = { kind: K; source: S; payload: P };
 export type EventData =
   | Entry<"thread_started", "harness", { schema_version: "trajectory-v1"; task_id?: string }>
@@ -50,6 +60,9 @@ export type EventData =
     >
   | Entry<"user_message", "user", { text: string }>
   | Entry<"model_call", "agent", ModelCall>
+  | Entry<"action", "agent", Action>
+  | Entry<"observation", "environment", Observation>
+  | Entry<"action_interrupted", "harness", { tool: Action["tool"]; gateway_calls: RecordedCall[] }>
   | Entry<"final_answer", "agent", { text: string }>
   | Entry<
       "run_ended",

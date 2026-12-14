@@ -68,3 +68,36 @@ test("a failed model event write stops the run", async () => {
     db.drop,
   );
 });
+
+test("actions and observations share tool call IDs", async () => {
+  const run = await runCli(["run", "work"], {
+    script: [
+      { toolCalls: [{ name: "execute", args: { command: "printf result; exit 7" } }] },
+      { toolCalls: [{ name: "eval", args: { code: "2+3" } }] },
+      { text: "end" },
+    ],
+  });
+  assert.equal(run.exitCode, 0, run.stderr);
+  const { events, summary } = await exported(run.threadId!);
+  const calls = events.filter((e) => e.tool_call_id);
+  assert.deepEqual(
+    calls.map((e) => [e.kind, e.tool_call_id]),
+    [
+      ["action", "call_0_0"],
+      ["observation", "call_0_0"],
+      ["action", "call_1_0"],
+      ["observation", "call_1_0"],
+    ],
+  );
+  assert.deepEqual(
+    calls
+      .filter((e) => e.kind === "observation")
+      .map((e) => [e.payload.output, e.payload.exit_code]),
+    [
+      ["result", 7],
+      ["5", null],
+    ],
+  );
+  assert.equal(summary.counts.execute, 1);
+  assert.equal(summary.counts.eval, 1);
+});

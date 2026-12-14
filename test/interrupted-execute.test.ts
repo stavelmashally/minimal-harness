@@ -1,3 +1,4 @@
+import { exported } from "./helpers/trajectory.ts";
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import type { ToolMessage } from "@langchain/core/messages";
@@ -86,6 +87,20 @@ describe("an execute call that the harness stopped in is not run again (kill tes
     await crash(cli);
 
     const resumed = await resumeToEnd(threadId, script);
+    const { events, summary } = await exported(threadId);
+    assert.deepEqual(
+      events
+        .filter((e) => e.kind === "run_started" || e.tool_call_id)
+        .map((e) => [e.kind, e.tool_call_id]),
+      [
+        ["run_started", null],
+        ["action", "call_0_0"],
+        ["action_interrupted", "call_0_0"],
+        ["run_started", null],
+      ],
+    );
+    assert.equal(summary.counts.interrupted_actions, 1);
+    assert.ok(summary.latency_ms.working <= summary.latency_ms.wall);
 
     assert.match(resumed.stdout, /^Checked\.$/m);
     assert.ok(resumed.stdout.includes(INTERRUPTED), resumed.stdout);

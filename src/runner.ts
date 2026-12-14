@@ -168,6 +168,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     const runTrace = startRunTrace(threadId, interrupted);
     const recorder = new Recorder(pool, threadId);
     const models = new ModelRecorder(recorder);
+    const intents = new IntentRecords(pool, recorder);
     const callRecords = new CallRecords(pool);
     gateway = createToolGateway({
       servers: config.toolServers,
@@ -181,6 +182,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     let error: string | undefined;
     let failure: unknown;
     try {
+      if (thread) await intents.recordInterruptions(callRecords);
       if (!thread && intent.kind === "new")
         await recorder.write({
           kind: "thread_started",
@@ -226,7 +228,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         yieldSeconds: config.sandbox.yieldSeconds,
         checkpointer,
         codeRuntime,
-        intents: new IntentRecords(pool),
+        intents,
         callRecords,
         limits: config.limits,
         toolServers: gateway.servers(),
