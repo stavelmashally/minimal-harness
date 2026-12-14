@@ -131,7 +131,7 @@ The CLI writes the files to `exports/THREAD_ID/` on the host. The export holds t
 - `trajectory.json` contains the whole thread in [ATIF v1.8](https://docs.harborframework.com/agents/atif). For a thread with several runs, `runs/1.json` starts a second view. Each file in this view links to the next run with `continued_trajectory_ref`.
 - `final/workspace.tar.gz` contains the files in `/workspace` at export time. Background commands can still change them. `final/files.tsv` lists the relative path, byte count, and SHA-256 hash of each regular file in the archive. The paths use JSON escapes.
 
-If the sandbox is gone, the CLI writes the trajectory files and `final/MISSING`. It exits with code 1. The `end` command keeps the trajectory in Postgres.
+If the sandbox is gone, the CLI writes the trajectory files and `final/MISSING`. It exits with code 1. If the folder already contains a workspace archive or a file list, the CLI moves them to a separate folder and prints its path. The `end` command keeps the trajectory in Postgres.
 
 The recorder replaces known credentials of eight or more characters in events and messages. The workspace copy keeps the original bytes. Check the files for sensitive data before you share the export.
 

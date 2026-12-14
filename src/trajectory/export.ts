@@ -2,7 +2,7 @@ import { atif } from "./atif.ts";
 import { snapshot } from "./workspace.ts";
 import { connectSandbox } from "../sandbox.ts";
 import { ThreadStore } from "../threads.ts";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, writeFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import pg from "pg";
 import type { Config } from "../config.ts";
@@ -20,7 +20,8 @@ export async function exportThread(config: Config, threadId: ThreadId, out = "ex
     const events = await readEvents(pool, threadId);
     if (!events.length) throw new UsageError(`Thread ${threadId} has no trajectory.`);
     const dir = resolve(out, threadId);
-    await mkdir(dir, { recursive: true });
+    const final = resolve(dir, "final");
+    await mkdir(final, { recursive: true });
     await writeFile(resolve(dir, "events.jsonl"), events.map(sortedJson).join("\n") + "\n");
     const summary = summarize(events);
     await writeFile(resolve(dir, "summary.json"), sortedJson(summary) + "\n");
@@ -31,19 +32,24 @@ export async function exportThread(config: Config, threadId: ThreadId, out = "ex
       for (const [i, segment] of segments.entries())
         await writeFile(resolve(dir, "runs", `${i + 1}.json`), sortedJson(segment) + "\n");
     }
-    const final = resolve(dir, "final");
-    await mkdir(final, { recursive: true });
     const thread = await new ThreadStore(pool).find(threadId);
-    const backend =
-      thread && !thread.ended ? await connectSandbox(config.sandbox, thread.sandboxId) : undefined;
+    let backend;
+    let unavailable = "The sandbox no longer exists.";
+    try {
+      if (thread && !thread.ended) backend = await connectSandbox(config.sandbox, thread.sandboxId);
+    } catch {
+      unavailable = "The CLI could not connect to the sandbox.";
+    }
     if (!backend) {
-      await writeFile(
-        resolve(final, "MISSING"),
-        "The sandbox no longer exists. No workspace is available.\n",
-      );
-      throw new Error(
-        `Exported the trajectory to ${dir}. The sandbox is missing. See final/MISSING.`,
-      );
+      const names = await readdir(final);
+      const previous = ["workspace.tar.gz", "files.tsv"].filter((name) => names.includes(name));
+      if (previous.length) {
+        const backup = await mkdtemp(dir + ".previous-");
+        for (const name of previous) await rename(resolve(final, name), resolve(backup, name));
+        console.error("Saved the previous workspace in " + backup);
+      }
+      await writeFile(resolve(final, "MISSING"), unavailable + " No workspace is available.\n");
+      throw new Error(`Exported the trajectory to ${dir}. ${unavailable} See final/MISSING.`);
     }
     await snapshot(backend, final);
     await rm(resolve(final, "MISSING"), { force: true });

@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { startSandboxProxy } from "./helpers/sandbox-proxy.ts";
+import { dirname, join } from "node:path";
 import { startTestToolServer } from "./helpers/mcp-server.ts";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
@@ -28,8 +29,8 @@ test("export keeps each attempt, the task and the run times", async () => {
     [
       "thread_started",
       "run_started",
-      "sandbox_setup",
       "user_message",
+      "sandbox_setup",
       "model_call",
       "model_call",
       "final_answer",
@@ -54,7 +55,29 @@ test("export keeps each attempt, the task and the run times", async () => {
   assert.equal((await runCli(["run", "again", "--task", "two", "--thread", id])).exitCode, 2);
 });
 
-for (const kind of ["model_call", "action", "observation", "gateway_call"]) {
+test("the prompt survives a failure to create the sandbox", async () => {
+  const proxy = await startSandboxProxy();
+  try {
+    void proxy.fail((r) => r.method === "POST" && r.path === "/v1/sandboxes");
+    const result = await runCli(["run", "save this prompt"], {
+      script: [{ text: "unused" }],
+      env: proxy.env,
+    });
+    assert.equal(result.exitCode, 1, result.stderr);
+    const out = mkdtempSync(join(tmpdir(), "failed-setup-"));
+    const id = result.threadId!;
+    const missing = await runCli(["export", id, "--out", out]);
+    assert.equal(missing.exitCode, 1);
+    assert.match(missing.stderr, /final\/MISSING/);
+    const doc = JSON.parse(readFileSync(join(out, id, "trajectory.json"), "utf8"));
+    assert.equal(doc.steps[0].message, "save this prompt");
+    assert.equal(doc.final_metrics.extra.last_outcome, "failed");
+  } finally {
+    await proxy.close();
+  }
+});
+
+for (const kind of ["run_started", "model_call", "action", "observation", "gateway_call"]) {
   test(`a failed ${kind} write stops the run`, async () => {
     const token = "trajectory-test-credential";
     const db = await createFreshDatabase();
@@ -88,7 +111,22 @@ for (const kind of ["model_call", "action", "observation", "gateway_call"]) {
         assert.match(result.stdout, /state: failed/);
         assert.doesNotMatch(result.stdout, /unexpected continuation/);
         assert.match(result.stderr, new RegExp(`Cannot write the trajectory event ${kind}`));
-        assert.equal(server.toolCalls().length, kind === "model_call" || kind === "action" ? 0 : 1);
+        assert.equal(
+          server.toolCalls().length,
+          ["observation", "gateway_call"].includes(kind) ? 1 : 0,
+        );
+        if (kind === "run_started") {
+          const out = mkdtempSync(join(tmpdir(), "partial-"));
+          const id = result.threadId!;
+          const missing = await runCli(["export", id, "--out", out], {
+            env: { DATABASE_URL: db.url },
+          });
+          assert.equal(missing.exitCode, 1);
+          assert.match(missing.stderr, /final\/MISSING/);
+          const doc = JSON.parse(readFileSync(join(out, id, "trajectory.json"), "utf8"));
+          assert.equal(doc.agent.version, "unknown");
+          assert.equal(doc.final_metrics.extra.runs, 0);
+        }
       },
       () => server.close(),
       destroyTrackedSandboxes,
@@ -320,6 +358,9 @@ test("export hashes each archived file and keeps the trajectory after end", asyn
   assert.equal(result.exitCode, 0, result.stderr);
   const id = result.threadId!;
   const { dir, read } = await exported(id);
+  const original = ["events.jsonl", "summary.json", "trajectory.json"].map(
+    (file) => [file, read(file)] as const,
+  );
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   assert.equal(
     read("final/files.tsv"),
@@ -331,12 +372,25 @@ test("export hashes each archived file and keeps the trajectory after end", asyn
     }),
     "hello",
   );
+  const offline = mkdtempSync(join(tmpdir(), "offline-"));
+  const unavailable = await runCli(["export", id, "--out", offline], {
+    env: { OPENSANDBOX_DOMAIN: "localhost:1" },
+  });
+  assert.equal(unavailable.exitCode, 1);
+  assert.match(unavailable.stderr, /could not connect to the sandbox/);
+  for (const [file, contents] of original)
+    assert.equal(readFileSync(join(offline, id, file), "utf8"), contents);
   const end = await runCli(["end", id]);
   assert.equal(end.exitCode, 0, end.stderr);
-  const out = mkdtempSync(join(tmpdir(), "missing-"));
+  const out = dirname(dir);
   const missing = await runCli(["export", id, "--out", out]);
   assert.equal(missing.exitCode, 1);
+  assert.ok(!existsSync(join(dir, "final/workspace.tar.gz")));
+  assert.ok(!existsSync(join(dir, "final/files.tsv")));
+  const previous = /Saved the previous workspace in (.+)/.exec(missing.stderr)?.[1];
+  assert.ok(previous);
+  assert.ok(existsSync(join(previous, "workspace.tar.gz")));
+  assert.ok(existsSync(join(previous, "files.tsv")));
   assert.match(readFileSync(join(out, id, "final/MISSING"), "utf8"), /sandbox/);
-  for (const file of ["events.jsonl", "summary.json", "trajectory.json"])
-    assert.equal(readFileSync(join(out, id, file), "utf8"), read(file));
+  for (const [file, contents] of original) assert.equal(read(file), contents);
 });

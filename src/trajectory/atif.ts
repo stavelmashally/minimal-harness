@@ -89,12 +89,12 @@ function stepsOf(events: Event[]) {
   return steps;
 }
 
-function agent(run: Run) {
+function agent(run: Run | undefined) {
   return {
     name: "minimal-harness",
-    version: run.payload.harness_version,
-    model_name: run.payload.model,
-    tool_definitions: run.payload.tool_definitions,
+    version: run?.payload.harness_version ?? "unknown",
+    model_name: run?.payload.model,
+    tool_definitions: run?.payload.tool_definitions,
   };
 }
 
@@ -126,7 +126,7 @@ export function atif(events: Event[], summary: Summary) {
         });
   const document = {
     ...base,
-    agent: agent(runs[0]!),
+    agent: agent(runs[0]),
     steps: steps.length
       ? steps
       : [{ step_id: 1, source: "system", message: "The thread stopped before its first message." }],

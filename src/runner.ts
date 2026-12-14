@@ -141,9 +141,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
   try {
     await setupSchema(pool, checkpointer);
     const threads = new ThreadStore(pool);
-    let thread =
-      intent.threadId === undefined ? undefined : await threads.findOpen(intent.threadId);
-    const threadId: ThreadId = thread ? thread.id : newThreadId();
+    const threadId = intent.threadId ?? newThreadId();
     // The reader runs no code, so its code runtime has no bindings and never starts a worker.
     const readerRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
     const reader = buildStateReader({
@@ -157,8 +155,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     );
     if (claim.state === "running") throw busyError(threadId);
     lock = claim.lock;
-    // Another process can end the thread or replace its sandbox before we hold the lock.
-    if (thread) thread = await threads.findOpen(threadId);
+    const thread = intent.threadId === undefined ? undefined : await threads.findOpen(threadId);
     if (claim.state === "interrupted" && intent.kind === "new") {
       throw new UsageError(
         `Thread ${threadId} has an interrupted run. Use \`resume ${threadId}\` to continue it, or \`end ${threadId}\` to give it up.`,
@@ -214,6 +211,12 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       });
       // Written when the run starts: a run that `kill -9` stops never reaches its end.
       await threads.recordRunSpan(threadId, runTrace.ref);
+      if (intent.kind === "new")
+        await recorder.write({
+          kind: "user_message",
+          source: "user",
+          payload: { text: intent.prompt },
+        });
       const setupStart = new Date();
       const acquired = await acquireSandbox(config.sandbox, thread?.sandboxId);
       backend = acquired.backend;
@@ -231,12 +234,6 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         setupStart,
         new Date(),
       );
-      if (intent.kind === "new")
-        await recorder.write({
-          kind: "user_message",
-          source: "user",
-          payload: { text: intent.prompt },
-        });
       codeRuntime = new CodeRuntime({
         limitSeconds: config.limits.evalTimeoutSeconds,
         bindings: { tools: toolsBinding(gateway), ...sandboxBinding(backend) },
