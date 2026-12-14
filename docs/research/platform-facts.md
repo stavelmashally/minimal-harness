@@ -324,3 +324,29 @@ The CI `test` job failed about one time in three with OpenSandbox errors. There 
 - `publish_host` hardening of sandbox ports in the Compose topology.
 - A real Anthropic model. There is no key on this machine, so I did not confirm the profile key `anthropic:claude-sonnet-5-5` with `ChatAnthropic`. The lookup code maps `ChatAnthropic` to `"anthropic"` (read source).
 
+
+## Trajectory callbacks
+
+Tested on 2026-12-14 with Node 26.9.0, deepagents 1.17.1, langchain 1.6.10,
+@langchain/core 1.5.2, @langchain/langgraph 1.7.7 and @langchain/openrouter 0.4.26.
+
+- **Measured.** I attached a second callback to the runner and inspected the
+  request body at fetch. I used the normal `agent.stream` path with
+  `streamMode: "updates"`. I asked `openai/gpt-4.1-nano` to reply with OK.
+  The single HTTP request had `stream: false`. The run completed.
+- **Measured.** At `handleLLMEnd`, `llmOutput.tokenUsage` had 651 prompt tokens,
+  3 completion tokens and `cost: 0.0000663` USD. The raw details included
+  cached, cache write and reasoning tokens. All three were zero.
+  `generations[0][0].message.id` held the OpenRouter generation ID with the
+  prefix `gen-`. The field `response_metadata.id` was absent.
+- **Measured.** A scripted step with `failTimes: 1` and two attempts gave
+  `handleChatModelStart(A)`, `handleLLMError(A)`, `handleChatModelStart(B)`
+  and `handleLLMEnd(B)`. The starts had the same parent run ID and graph
+  step 5. Match each end by its own run ID. Increase the attempt number
+  only after a failure with the same parent. The compaction test showed
+  that a successful summary can share a parent with the next inference.
+  The scripted message ID had the prefix `run-`. It is a local ID.
+- **Read source.** In `@langchain/openrouter/dist/chat_models/index.js`,
+  `_generate` returns the raw usage as `llmOutput.tokenUsage`.
+  `_streamResponseChunks` converts the usage to token metadata.
+  The runner needs no extra request for cost with these versions.

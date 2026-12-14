@@ -61,6 +61,9 @@ const workspaceResetMiddleware = createMiddleware({
       : undefined,
 });
 
+export const systemPrompt = (yieldSeconds: number, servers: readonly ToolServerSummary[]) =>
+  [SYSTEM_PROMPT, yieldPrompt(yieldSeconds), toolServersPrompt(servers)].filter(Boolean).join(" ");
+
 export function buildAgent(options: {
   model: HarnessModel;
   backend: SandboxBackend;
@@ -105,13 +108,7 @@ export function buildAgent(options: {
           ),
       }),
     ],
-    systemPrompt: [
-      SYSTEM_PROMPT,
-      yieldPrompt(options.yieldSeconds),
-      toolServersPrompt(options.toolServers),
-    ]
-      .filter((part) => part !== "")
-      .join(" "),
+    systemPrompt: systemPrompt(options.yieldSeconds, options.toolServers),
     tools: [options.codeRuntime.evalTool],
   });
 }

@@ -21,6 +21,7 @@ export interface CliResult {
 export interface CliOptions {
   /** Replace the model with a scripted model that replays these steps. */
   script?: Script;
+  priceTable?: import("../../src/config.ts").Config["priceTable"];
   maxModelCalls?: number;
   /** Attempts for one model call. The default is 3. */
   modelAttempts?: number;
@@ -63,6 +64,7 @@ export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
   sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
   limits: { maxModelCalls: ${options.maxModelCalls ?? 200}, modelAttempts: ${options.modelAttempts ?? 3}, retryBackoffMs: ${RETRY_BACKOFF_MS}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
+  priceTable:${JSON.stringify(options.priceTable)},
   toolServers: ${JSON.stringify(options.toolServers ?? [])},
 });
 `,
@@ -74,6 +76,7 @@ export default defineConfig({
 export function startCli(args: string[], options: CliOptions = {}): RunningCli {
   const env: NodeJS.ProcessEnv = { ...process.env, ...serviceEnv };
   delete env.HARNESS_CONFIG;
+  delete env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT;
   Object.assign(env, options.env);
   if (options.script) {
     env.HARNESS_CONFIG = writeScriptedConfig(

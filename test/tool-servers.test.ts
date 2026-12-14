@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 import pg from "pg";
 import { runCli, startCli, type CliOptions, type CliResult } from "./helpers/cli.ts";
 import { crash, killScene } from "./helpers/kill.ts";
@@ -22,8 +22,9 @@ before(async () => {
   notes = await startTestToolServer({ token: NOTES_TOKEN, name: "notes" });
 });
 
+afterEach(destroyTrackedSandboxes);
 after(async () => {
-  await Promise.all([docs.close(), notes.close(), destroyTrackedSandboxes()]);
+  await Promise.all([docs.close(), notes.close()]);
   await pool.end();
 });
 

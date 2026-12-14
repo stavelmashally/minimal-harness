@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 import { acquireSandbox, type SandboxBackend } from "../src/sandbox.ts";
 import { sandboxBinding } from "../src/sandbox-binding.ts";
 import { runCli, type CliResult } from "./helpers/cli.ts";
@@ -10,7 +10,7 @@ import {
   serviceEnv,
 } from "./helpers/services.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 const LIMIT = 4 * 1024 * 1024;
 

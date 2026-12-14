@@ -37,3 +37,5 @@ Thumbs.db
 .audit/
 .scratch/
 todo.md
+
+/exports/

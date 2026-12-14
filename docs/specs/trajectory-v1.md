@@ -134,14 +134,14 @@ Before a write, the recorder replaces every exact match of a known secret value 
 
 - The cost of a model call comes from the `usage.cost` field of the OpenRouter response, in USD. `cost.source` is `provider`.
 - If the response has no cost, the recorder calculates it from the token counts and a price table in the configuration. `cost.source` is `computed`, and `cost.price_table_date` gives the date of the prices.
-- If neither is possible, `cost` is null. A task summary with a null cost says how many model calls have no cost. It does not treat them as zero.
+- If neither is possible, `cost` is null. A task summary with a null cost says how many model calls have no cost. The total is `null` if any call has no cost. The subtotals include the known charges.
 - A failed attempt has the cost that the provider reports for it, or null.
 - `usage` has `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_write_tokens` and `reasoning_tokens`, as the provider gives them.
 - The cost of graders is not part of a trajectory.
 
 ### Latency
 
-The task summary calculates these values from the event timestamps:
+The task summary uses event timestamps. Within each category, it counts overlapping intervals once.
 
 | Value | Definition |
 |---|---|
@@ -150,11 +150,11 @@ The task summary calculates these values from the event timestamps:
 | `setup_ms` | Sum of the `sandbox_setup` durations. It is part of `working_ms`, and it is reported separately. |
 | `model_ms` | Sum of the `model_call` durations, all attempts |
 | `execute_ms` / `eval_ms` | Sum of `observation.ended_at − action.started_at` for each tool |
-| `gateway_ms` | Sum of the `gateway_call` durations. It is part of `eval_ms`. |
-| `harness_ms` | `working_ms − setup_ms − model_ms − execute_ms − eval_ms` |
+| `gateway_ms` | Time with at least one gateway call in progress inside its parent eval interval. |
+| `harness_ms` | Working time outside the combined setup, model, execute and eval intervals |
 
 - A background command counts only for the time that execute waited. The time that the agent spends to wait for it again with the command helper is in later execute actions.
-- An action with no observation (interrupted) counts from its start to the end of its run.
+- An action with no observation counts from its start to the end of its run. After a crash, the last saved event gives the last known time of that run. The gap before a resume does not count as working time.
 
 ### Task summary
 
@@ -193,17 +193,15 @@ The task summary is a pure function of the events. It is never stored, so a chan
 ```
 
 - `events.jsonl` and `summary.json` have sorted keys and no time of export, so that the same trajectory gives the same bytes.
-- ATIF mapping: one step for each `user_message`, `model_call` and `final_answer`. The tool calls of a model call and their observations go into that step. Gateway calls go into the step `extra`. `cost.usd` goes into `metrics.cost_usd`. The task summary totals go into `final_metrics`. Each run after the first is a `continued_trajectory_ref`.
+- ATIF mapping: one step for each `user_message`, `model_call` and `final_answer`. The tool calls of a model call and their observations go into that step. Gateway calls go into the step `extra`. `cost.usd` goes into `metrics.cost_usd`. The task summary totals go into `final_metrics`. For a thread with several runs, `runs/1.json` starts the sequence. Each run file links to the next file with `continued_trajectory_ref`. The main file contains the full thread.
 - The diff against the original workspace is the job of the task, not of the export. The task knows its starting state.
 
 ### Verification before the build
 
-The recorder depends on two facts that are not verified:
+The results are in [Platform facts](../research/platform-facts.md#trajectory-callbacks). Repeat these checks after a change to the model adapter or retry middleware.
 
 1. **Cost reaches the callback.** `@langchain/openrouter` 0.4.26 keeps the raw `usage` in `llmOutput.tokenUsage` for a call that does not stream (`chat_models/index.js:294`). For a streamed call it keeps only the converted token counts (`chat_models/index.js:359`), and the cost is lost. Find which path the agent uses, and check with one real call that `usage.cost` arrives. If it does not, request it from OpenRouter (the `usage` request parameter) or call the generation endpoint with the response ID.
 2. **Callback order under retry.** Check that `modelRetryMiddleware` gives one `handleChatModelStart` and one `handleLLMEnd` or `handleLLMError` for each attempt.
-
-These two checks are the first ticket. Their results go into `docs/research/platform-facts.md`.
 
 ## Testing Decisions
 

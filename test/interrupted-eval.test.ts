@@ -1,6 +1,7 @@
+import { exported } from "./helpers/trajectory.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import type { ToolMessage } from "@langchain/core/messages";
 import { runCli, startCli, type CliOptions } from "./helpers/cli.ts";
 import {
@@ -19,7 +20,7 @@ import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.t
 import { destroyTrackedSandboxes } from "./helpers/services.ts";
 import type { Script } from "../src/scripted-model.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 const HANG_LIMIT = { timeoutMs: 240_000 };
 const TOKEN = `docs-${randomUUID()}`;
@@ -112,6 +113,17 @@ describe("eval code that the harness stopped in is not run again (kill test 4)",
       assert.match(result.text, /^3\. docs\.slow: .+ Started \S+Z, no end recorded\.$/m);
       assert.match(result.text, /^1\. docs\.echo: completed\. Started \S+Z, ended \S+Z\.$/m);
 
+      const { events } = await exported(threadId);
+      const calls = events.filter((e) => e.kind === "gateway_call");
+      assert.deepEqual(
+        calls.map((e) => e.payload.state),
+        ["succeeded", "failed"],
+      );
+      const interrupted = events.find((e) => e.kind === "action_interrupted");
+      assert.deepEqual(
+        interrupted?.payload.gateway_calls.map((c) => c.state),
+        ["succeeded", "failed", "started"],
+      );
       const ended = await runCli(["end", threadId], HANG_LIMIT);
       assert.equal(ended.exitCode, 0, ended.stderr);
       assert.equal(await rowsOf("tool_call_intents", threadId), 0);

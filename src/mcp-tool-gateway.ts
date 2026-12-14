@@ -325,6 +325,9 @@ export class McpToolGateway implements ToolGateway {
       );
     }
     let end: CallEnd = "unknown";
+    const started = new Date();
+    let value: JsonValue | undefined;
+    let failure: GatewayError | undefined;
     try {
       const result = await connection.client.callTool(
         { name: tool, arguments: args as Record<string, unknown> },
@@ -337,7 +340,8 @@ export class McpToolGateway implements ToolGateway {
         },
       );
       end = result.isError ? "failed" : "succeeded";
-      return this.resultOf(state, tool, result);
+      value = this.resultOf(state, tool, result);
+      return value;
     } catch (error) {
       // `failed` is only an error answer of the server. With no output contract, the client
       // throws a `ProtocolError` after the send only for a JSON-RPC error response. Any other
@@ -345,12 +349,16 @@ export class McpToolGateway implements ToolGateway {
       if (error instanceof ProtocolError) end = "failed";
       if (connection.tooLarge()) {
         this.reset(state);
-        throw this.tooLarge(state);
+        failure = this.tooLarge(state);
+      } else {
+        failure = this.failure(state, error, signal, state.config.timeoutSeconds);
       }
-      throw this.failure(state, error, signal, state.config.timeoutSeconds);
+      throw failure;
     } finally {
       // If this write fails, the row stays `started`: the safe reading, since the call went out.
-      await this.records.end(callId, end).catch((error: unknown) => this.endWriteFailure(error));
+      await this.records
+        .end(callId, end, { started, args, result: value, error: failure?.message })
+        .catch((error: unknown) => this.endWriteFailure(error));
       span.recorded(callId, end);
     }
   }

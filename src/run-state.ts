@@ -94,5 +94,5 @@ export async function claimThread(
 
 export const busyError = (threadId: ThreadId): UsageError =>
   new UsageError(
-    `Thread ${threadId} is in use. Another run, resume or end holds it. Try again when that process ends.`,
+    `Thread ${threadId} is in use. Another run, resume, export or end holds it. Try again when that process ends.`,
   );

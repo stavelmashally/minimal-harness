@@ -1,3 +1,4 @@
+import { captureCommand } from "./trajectory/observation.ts";
 import type { Sandbox } from "@alibaba-group/opensandbox";
 import type { ExecuteResponse } from "deepagents";
 import { HELPER_NAME, waitSeconds } from "./command-helper.ts";
@@ -78,6 +79,10 @@ function cut(output: string, logPath: string): string {
 
 /** The one place that turns a result into the text that the model reads. */
 export function render(result: CommandResult, yieldSeconds: number): ExecuteResponse {
+  captureCommand(
+    result,
+    (result.kind === "completed" ? result.output : result.outputSoFar).length > MAX_OUTPUT_CHARS,
+  );
   if (result.kind === "completed") {
     return {
       output: cut(result.output, result.logPath),

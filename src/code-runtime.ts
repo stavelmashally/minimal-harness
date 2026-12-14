@@ -9,6 +9,7 @@ import type {
   WireResult,
   WorkerInit,
 } from "./code-runtime-protocol.ts";
+import { capturedResult } from "./trajectory/observation.ts";
 import { renderEvalResult, type EvalResult } from "./eval-output.ts";
 
 /** Where a host call comes from. A host function may keep it, for example in a record. */
@@ -227,7 +228,13 @@ export class CodeRuntime {
     async ({ code }, config) => {
       const toolCallId = config.toolCall?.id ?? "";
       const threadId = String(config.configurable?.thread_id ?? "");
-      const { text, isError } = renderEvalResult(await this.run(code, { threadId, toolCallId }));
+      const result = await this.run(code, { threadId, toolCallId });
+      const { text, isError } = renderEvalResult(result);
+      const observation = capturedResult.getStore();
+      if (observation) {
+        observation.output = renderEvalResult(result, Infinity).text;
+        observation.truncated = observation.output !== text;
+      }
       return new ToolMessage({
         content: text,
         name: EVAL_TOOL_NAME,

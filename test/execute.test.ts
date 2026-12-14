@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { runCli } from "./helpers/cli.ts";
 import { destroyTrackedSandboxes, readSandboxFile } from "./helpers/services.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 const execute = (command: string) => ({ toolCalls: [{ name: "execute", args: { command } }] });
 

@@ -21,8 +21,9 @@ let receiver: OtlpReceiver;
 before(async () => {
   docs = await startTestToolServer({ token: TOKEN, name: "docs" });
 });
+afterEach(destroyTrackedSandboxes);
 after(async () => {
-  await Promise.all([docs.close(), destroyTrackedSandboxes()]);
+  await docs.close();
   await pool.end();
 });
 beforeEach(async () => {

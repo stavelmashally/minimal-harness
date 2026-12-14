@@ -1,4 +1,5 @@
 import type { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
+import { setupTrajectory } from "./trajectory/store.ts";
 import pg from "pg";
 import { CallRecords } from "./call-records.ts";
 import { IntentRecords } from "./interruption-guard.ts";
@@ -110,6 +111,7 @@ export async function setupSchema(pool: pg.Pool, checkpointer: PostgresSaver): P
     await lock.query("select pg_advisory_lock($1)", [SCHEMA_LOCK_KEY]);
     await checkpointer.setup();
     await new ThreadStore(pool).setup();
+    await setupTrajectory(pool);
     await new CallRecords(pool).setup();
     await new IntentRecords(pool).setup();
   } finally {

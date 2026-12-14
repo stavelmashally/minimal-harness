@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { runCli, startCli } from "./helpers/cli.ts";
 import {
   destroySandboxOf,
@@ -12,7 +12,7 @@ import {
 } from "./helpers/services.ts";
 import type { Script } from "../src/scripted-model.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 /** The end command does not call the model, but the configuration needs one. */
 const noScript: Script = [{ text: "unused" }];
@@ -54,6 +54,7 @@ describe("run --thread", () => {
 
   test("two threads have different sandboxes", async () => {
     const one = await startThread();
+    await destroySandboxOf(one.threadId);
     const two = await startThread();
 
     assert.notEqual(one.threadId, two.threadId);

@@ -60,6 +60,15 @@ const fileConfigSchema = z.strictObject({
     // A day is far above any sensible limit. setTimeout overflows at about 24.8 days.
     evalTimeoutSeconds: z.number().positive().max(86_400).default(60),
   }),
+  priceTable: z
+    .strictObject({
+      date: z.iso.date(),
+      input: z.number().nonnegative(),
+      output: z.number().nonnegative(),
+      cachedInput: z.number().nonnegative().optional(),
+      cacheWrite: z.number().nonnegative().optional(),
+    })
+    .optional(),
   toolServers: z
     .array(toolServerSchema)
     .default([])
@@ -87,6 +96,7 @@ export type ModelConfig =
 export type ToolServerConfig = z.output<typeof toolServerSchema>;
 
 export interface Config {
+  readonly priceTable?: z.output<typeof fileConfigSchema>["priceTable"];
   readonly databaseUrl: string;
   readonly model: ModelConfig;
   readonly sandbox: {
@@ -145,6 +155,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
 
   const model = await resolveModel(file.model, secrets, dirname(path));
   return {
+    priceTable: file.priceTable,
     databaseUrl: secrets.DATABASE_URL,
     model,
     sandbox: {

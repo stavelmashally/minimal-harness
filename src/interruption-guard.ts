@@ -1,3 +1,7 @@
+import { capturedResult } from "./trajectory/observation.ts";
+import type { Action, Observation } from "./trajectory/events.ts";
+import { transaction, type Recorder } from "./trajectory/store.ts";
+import type { CallRecords } from "./call-records.ts";
 import { ToolMessage } from "@langchain/core/messages";
 import { createMiddleware, tool } from "langchain";
 import type pg from "pg";
@@ -20,7 +24,9 @@ export interface ToolCallKey {
 export class IntentRecords {
   private readonly pool: pg.Pool;
 
-  constructor(pool: pg.Pool) {
+  readonly recorder?: Recorder;
+  constructor(pool: pg.Pool, recorder?: Recorder) {
+    this.recorder = recorder;
     this.pool = pool;
   }
 
@@ -36,13 +42,55 @@ export class IntentRecords {
   }
 
   /** Write the intent record of a call. False when the call already has one. */
-  async record(call: ToolCallKey, tool: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
-      `insert into tool_call_intents (thread_id, tool_call_id, tool) values ($1, $2, $3)
+  async record(call: ToolCallKey, action: Action): Promise<boolean> {
+    return transaction(this.pool, async (client) => {
+      const { rowCount } = await client.query(
+        `insert into tool_call_intents (thread_id, tool_call_id, tool) values ($1, $2, $3)
        on conflict do nothing`,
-      [call.threadId, call.toolCallId, tool],
+        [call.threadId, call.toolCallId, action.tool],
+      );
+      if (!rowCount) return false;
+      await this.recorder?.write(
+        { kind: "action", source: "agent", payload: action },
+        new Date(),
+        undefined,
+        { client, toolCallId: call.toolCallId },
+      );
+      return true;
+    });
+  }
+
+  async recordInterruptions(records: CallRecords) {
+    const recorder = this.recorder;
+    if (!recorder) return;
+    const { rows } = await this.pool.query<{
+      run_id: string;
+      tool_call_id: string;
+      tool: Action["tool"];
+    }>(
+      `
+      select a.run_id,a.tool_call_id,a.payload->>'tool' as tool
+      from trajectory_events a
+      where a.thread_id=$1 and a.kind='action'
+        and not exists (select from trajectory_events r where r.thread_id=a.thread_id
+          and r.tool_call_id=a.tool_call_id and r.kind in ('observation','action_interrupted'))
+      order by a.event_id`,
+      [recorder.threadId],
     );
-    return rowCount === 1;
+    for (const row of rows) {
+      const calls =
+        row.tool === "eval" ? await records.ofEvalCall(recorder.threadId, row.tool_call_id) : [];
+      await recorder.write(
+        {
+          kind: "action_interrupted",
+          source: "harness",
+          payload: { tool: row.tool, gateway_calls: calls },
+        },
+        new Date(),
+        undefined,
+        { runId: row.run_id, toolCallId: row.tool_call_id },
+      );
+    }
   }
 
   async deleteThread(threadId: string): Promise<void> {
@@ -162,11 +210,42 @@ export const interruptionGuard = (
         throw new Error("The call has no thread ID or no tool call ID, so it did not run.");
       }
       const call = { threadId, toolCallId: id };
-      const firstRun = await intents.record(call, name).catch((error: unknown) => {
+      const action: Action =
+        name === "execute"
+          ? { tool: "execute", command: String(request.toolCall.args.command) }
+          : { tool: "eval", code: String(request.toolCall.args.code) };
+      const firstRun = await intents.record(call, action).catch((error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error);
         throw new Error(`The harness could not record the call, so it did not run. ${reason}`);
       });
-      if (firstRun) return handler(request);
+      if (firstRun) {
+        const started = new Date();
+        const observation: Observation = {
+          output: "",
+          exit_code: null,
+          background: null,
+          truncated: false,
+          error: null,
+        };
+        try {
+          const result = await capturedResult.run(observation, () => handler(request));
+          if (ToolMessage.isInstance(result)) {
+            if (!observation.output && result.status === "error") observation.output = result.text;
+            if (result.status === "error") observation.error = result.text;
+          }
+          return result;
+        } catch (error) {
+          observation.error = error instanceof Error ? error.message : String(error);
+          throw error;
+        } finally {
+          await intents.recorder?.write(
+            { kind: "observation", source: "environment", payload: observation },
+            started,
+            new Date(),
+            { toolCallId: id },
+          );
+        }
+      }
       const content = await interrupted(call);
       try {
         await handler({ ...request, tool: interruptedStandIn(name, content) });

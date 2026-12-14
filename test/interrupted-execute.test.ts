@@ -1,5 +1,6 @@
+import { exported } from "./helpers/trajectory.ts";
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import type { ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
 import { runCli, startCli, type RunningCli } from "./helpers/cli.ts";
@@ -26,7 +27,7 @@ import {
 import { createFreshDatabase, destroyTrackedSandboxes } from "./helpers/services.ts";
 import type { Script } from "../src/scripted-model.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 /** Long enough that each command of these tests ends inside the yield window, or is killed there. */
 const YIELD_SECONDS = 60;
@@ -86,6 +87,22 @@ describe("an execute call that the harness stopped in is not run again (kill tes
     await crash(cli);
 
     const resumed = await resumeToEnd(threadId, script);
+    const { events, summary, read } = await exported(threadId);
+    assert.equal(JSON.parse(read("runs/1.json")).continued_trajectory_ref, "2.json");
+    assert.ok(JSON.parse(read("runs/2.json")).steps.length);
+    assert.deepEqual(
+      events
+        .filter((e) => e.kind === "run_started" || e.tool_call_id)
+        .map((e) => [e.kind, e.tool_call_id]),
+      [
+        ["run_started", null],
+        ["action", "call_0_0"],
+        ["action_interrupted", "call_0_0"],
+        ["run_started", null],
+      ],
+    );
+    assert.equal(summary.counts.interrupted_actions, 1);
+    assert.ok(summary.latency_ms.working <= summary.latency_ms.wall);
 
     assert.match(resumed.stdout, /^Checked\.$/m);
     assert.ok(resumed.stdout.includes(INTERRUPTED), resumed.stdout);

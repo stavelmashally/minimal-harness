@@ -139,6 +139,7 @@ const RUN_CHECKS = [postgres, openSandbox, modelKey] as const;
 const CHECKS_BY_COMMAND = {
   run: RUN_CHECKS,
   resume: RUN_CHECKS,
+  export: [postgres],
   end: [postgres, openSandbox],
 } as const satisfies Record<string, readonly Check[]>;
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
+import { startSandboxProxy } from "./helpers/sandbox-proxy.ts";
 import { runCli, type CliResult } from "./helpers/cli.ts";
 import {
   createFreshDatabase,
@@ -8,7 +9,7 @@ import {
   withCleanup,
 } from "./helpers/services.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 describe("run", () => {
   test("a command runs in the workspace and the run completes", async () => {
@@ -331,10 +332,13 @@ describe("concurrent starts", () => {
           env: { DATABASE_URL: database.url },
           script: [{ text: "Done." }],
         };
+        // Both CLIs initialize the fresh schema together. Only sandbox creation waits.
+        const first = runCli(["run", "first"], options);
+        const proxy = await startSandboxProxy(first.then(destroyTrackedSandboxes));
         const results = await Promise.all([
-          runCli(["run", "first"], options),
-          runCli(["run", "second"], options),
-        ]);
+          first,
+          runCli(["run", "second"], { ...options, env: { ...options.env, ...proxy.env } }),
+        ]).finally(() => proxy.close());
 
         for (const result of results) {
           assert.equal(result.exitCode, 0, result.stderr);

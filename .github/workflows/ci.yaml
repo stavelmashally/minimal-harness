@@ -44,6 +44,12 @@ jobs:
           --filter event=connect --filter event=disconnect
           --format '{{.TimeNano}} {{.Type}} {{.Action}} {{.Actor.Attributes.name}}'
           > docker-events.txt 2>&1 &
+      - name: Install the Harbor ATIF validator
+        run: |
+          python3 -m venv "$RUNNER_TEMP/atif"
+          "$RUNNER_TEMP/atif/bin/pip" install --no-deps harbor==0.28.0
+          "$RUNNER_TEMP/atif/bin/pip" install 'pydantic>=2,<3'
+          echo "HARBOR_PYTHON=$RUNNER_TEMP/atif/bin/python" >> "$GITHUB_ENV"
       - run: pnpm test
       - name: Show the service logs
         if: failure()
