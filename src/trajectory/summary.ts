@@ -19,6 +19,7 @@ export function summarize(events: Event[]) {
     model: Interval[] = [];
   const execute: Interval[] = [],
     evaluation: Interval[] = [];
+  const gateway: { interval: Interval; parent: Interval }[] = [];
   const actions = new Map<string, { interval: Interval; run: Interval }>();
   const tokens = { input: 0, output: 0, cached_input: 0, cache_write: 0, reasoning: 0 };
   const counts = {
@@ -54,6 +55,12 @@ export function summarize(events: Event[]) {
         const interval: Interval = [start, start];
         (event.payload.tool === "execute" ? execute : evaluation).push(interval);
         actions.set(event.tool_call_id!, { interval, run: run! });
+        break;
+      }
+      case "gateway_call": {
+        counts.gateway_calls++;
+        const parent = actions.get(event.tool_call_id!)?.interval;
+        if (parent) gateway.push({ interval: [start, end], parent });
         break;
       }
       case "observation": {
@@ -97,7 +104,12 @@ export function summarize(events: Event[]) {
       model: duration(model),
       execute: duration(execute),
       eval: duration(evaluation),
-      gateway: 0,
+      gateway: duration(
+        gateway.map(({ interval: [a, b], parent: [start, end] }) => [
+          Math.max(a, start),
+          Math.min(b, end),
+        ]),
+      ),
       harness: Math.max(0, work - duration([...setup, ...model, ...execute, ...evaluation])),
     },
     cost_usd: {

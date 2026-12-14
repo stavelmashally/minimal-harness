@@ -1,4 +1,4 @@
-import type { RecordedCall } from "../call-records.ts";
+import type { CallEnd, RecordedCall } from "../call-records.ts";
 import type { Config } from "../config.ts";
 import type { RunOutcome } from "../types.ts";
 
@@ -60,6 +60,19 @@ export type EventData =
     >
   | Entry<"user_message", "user", { text: string }>
   | Entry<"model_call", "agent", ModelCall>
+  | Entry<
+      "gateway_call",
+      "environment",
+      {
+        call_id: string;
+        server: string;
+        tool: string;
+        arguments: unknown;
+        state: CallEnd;
+        result?: unknown;
+        error?: string;
+      }
+    >
   | Entry<"action", "agent", Action>
   | Entry<"observation", "environment", Observation>
   | Entry<"action_interrupted", "harness", { tool: Action["tool"]; gateway_calls: RecordedCall[] }>

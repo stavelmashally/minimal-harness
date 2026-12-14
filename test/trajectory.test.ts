@@ -1,3 +1,4 @@
+import { startTestToolServer } from "./helpers/mcp-server.ts";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
@@ -100,4 +101,47 @@ test("actions and observations share tool call IDs", async () => {
   );
   assert.equal(summary.counts.execute, 1);
   assert.equal(summary.counts.eval, 1);
+});
+
+test("parallel gateway calls belong to their eval and share elapsed time", async () => {
+  const token = "trajectory-test-credential";
+  const server = await startTestToolServer({ token, name: "docs" });
+  try {
+    const result = await runCli(["run", "work"], {
+      script: [
+        {
+          toolCalls: [
+            {
+              name: "eval",
+              args: { code: 'await Promise.all(["a","b"].map(text=>tools.docs.echo({text})))' },
+            },
+          ],
+        },
+        { text: "done" },
+      ],
+      toolServers: [
+        {
+          name: "docs",
+          url: server.url,
+          tools: ["echo"],
+          tokenEnv: "TEST_TOKEN",
+          description: "Docs",
+        },
+      ],
+      env: { TEST_TOKEN: token },
+    });
+    assert.equal(result.exitCode, 0, result.stderr);
+    const { events, summary } = await exported(result.threadId!);
+    const calls = events.filter((e) => e.kind === "gateway_call");
+    assert.equal(server.toolCalls().length, 2);
+    assert.equal(summary.counts.gateway_calls, 2);
+    assert.deepEqual(calls.map((e) => e.payload.result).sort(), ["echo: a", "echo: b"]);
+    for (const e of calls) {
+      assert.equal(e.tool_call_id, "call_0_0");
+      assert.deepEqual(e.payload.arguments, { text: String(e.payload.result).slice(-1) });
+    }
+    assert.ok(summary.latency_ms.gateway <= summary.latency_ms.eval);
+  } finally {
+    await server.close();
+  }
 });

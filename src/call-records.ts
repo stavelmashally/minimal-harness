@@ -1,3 +1,4 @@
+import { transaction, type Recorder } from "./trajectory/store.ts";
 import type pg from "pg";
 
 /**
@@ -41,7 +42,9 @@ export interface RecordedCall {
 export class CallRecords {
   private readonly pool: pg.Pool;
 
-  constructor(pool: pg.Pool) {
+  private readonly recorder?: Recorder;
+  constructor(pool: pg.Pool, recorder?: Recorder) {
+    this.recorder = recorder;
     this.pool = pool;
   }
 
@@ -109,10 +112,44 @@ export class CallRecords {
     await this.pool.query("delete from gateway_calls where thread_id = $1", [threadId]);
   }
 
-  async end(callId: string, state: CallEnd): Promise<void> {
-    await this.pool.query(
-      "update gateway_calls set state = $2, ended_at = now() where call_id = $1",
-      [callId, state],
-    );
+  async end(
+    callId: string,
+    state: CallEnd,
+    detail?: { started: Date; args: unknown; result?: unknown; error?: string },
+  ): Promise<void> {
+    const ended = new Date();
+    try {
+      await transaction(this.pool, async (client) => {
+        const { rows } = await client.query<{ server: string; tool: string; tool_call_id: string }>(
+          "update gateway_calls set state = $2, ended_at = now() where call_id = $1 returning server,tool,tool_call_id",
+          [callId, state],
+        );
+        if (!this.recorder || !detail) return;
+        const { server, tool, tool_call_id } = rows[0]!;
+        await this.recorder.write(
+          {
+            kind: "gateway_call",
+            source: "environment",
+            payload: {
+              call_id: callId,
+              server,
+              tool,
+              arguments: detail.args,
+              state,
+              result: detail.result,
+              error: detail.error,
+            },
+          },
+          detail.started,
+          ended,
+          { client, toolCallId: tool_call_id },
+        );
+      });
+    } catch (cause) {
+      this.recorder?.abort.abort(
+        new Error("Cannot write the gateway call to the trajectory.", { cause }),
+      );
+      throw cause;
+    }
   }
 }

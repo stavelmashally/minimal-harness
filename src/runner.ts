@@ -169,7 +169,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     const recorder = new Recorder(pool, threadId);
     const models = new ModelRecorder(recorder);
     const intents = new IntentRecords(pool, recorder);
-    const callRecords = new CallRecords(pool);
+    const callRecords = new CallRecords(pool, recorder);
     gateway = createToolGateway({
       servers: config.toolServers,
       env: process.env,
