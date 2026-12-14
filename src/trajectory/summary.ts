@@ -72,6 +72,9 @@ export function summarize(events: Event[]) {
       case "action_interrupted":
         counts.interrupted_actions++;
         break;
+      case "compaction":
+        counts.compactions++;
+        break;
       case "model_call": {
         model.push([start, end]);
         counts.model_calls++;

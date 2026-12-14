@@ -82,35 +82,35 @@ const withCutNotice = (text: string, cut: boolean): string =>
     ? `${text}\n[The output is cut at ${MAX_OUTPUT_CHARS} characters. Return less data or a summary.]`
     : text;
 
-function describeValue(value: unknown): string {
+function describeValue(value: unknown, limit = MAX_OUTPUT_CHARS): string {
   if (typeof value === "string") {
-    return withCutNotice(value.slice(0, MAX_OUTPUT_CHARS), value.length > MAX_OUTPUT_CHARS);
+    return withCutNotice(value.slice(0, limit), value.length > limit);
   }
   if (value === undefined) return "undefined";
   if (typeof value === "bigint") return `${value}n`;
-  const { text, cut } = writeValue(value, MAX_OUTPUT_CHARS);
+  const { text, cut } = writeValue(value, limit);
   return withCutNotice(text, cut);
 }
 
-function describeThrown(error: unknown): string {
+function describeThrown(error: unknown, limit: number): string {
   const named = error as { name?: unknown; message?: unknown } | null;
   const text =
     typeof error === "object" && error !== null && typeof named?.message === "string"
       ? typeof named.name === "string" && named.name && named.message
         ? `${named.name}: ${named.message}`
         : named.message || String(named.name ?? "")
-      : describeValue(error);
+      : describeValue(error, limit);
   return text.length > 0 ? text : "The code threw a value with no text.";
 }
 
 /** The one place where an eval result becomes tool output. It does not throw. */
-export function renderEvalResult(result: EvalResult): EvalOutput {
+export function renderEvalResult(result: EvalResult, limit = MAX_OUTPUT_CHARS): EvalOutput {
   try {
     switch (result.kind) {
       case "returned":
-        return { text: describeValue(result.value), isError: false };
+        return { text: describeValue(result.value, limit), isError: false };
       case "threw":
-        return { text: describeThrown(result.error), isError: true };
+        return { text: describeThrown(result.error, limit), isError: true };
       case "timed_out":
         return {
           text:

@@ -145,3 +145,80 @@ test("parallel gateway calls belong to their eval and share elapsed time", async
     await server.close();
   }
 });
+
+test("export restores the prompt, tool definitions and one MiB of output", async () => {
+  const run = await runCli(["run", "read"], {
+    script: [
+      {
+        toolCalls: [
+          { name: "execute", args: { command: "head -c 1048576 /dev/zero | tr '\\0' x" } },
+        ],
+      },
+      { text: "done" },
+    ],
+  });
+  assert.equal(run.exitCode, 0, run.stderr);
+  const { events, summary } = await exported(run.threadId!);
+  const start = events.find((e) => e.kind === "run_started")!.payload;
+  assert.equal(start.tool_definitions.length, 2);
+  const calls = events.filter((e) => e.kind === "model_call");
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.payload.input.length, call.payload.input_refs?.length);
+    assert.ok(JSON.stringify(call.payload.input[0]).includes("You work on a computer"));
+  }
+  assert.match(JSON.stringify(calls[1]!.payload.input), /characters cut from the middle/);
+  const observation = events.find((e) => e.kind === "observation")!.payload;
+  assert.ok(observation.truncated);
+  assert.ok(observation.output === "x".repeat(1048576), String(observation.output.length));
+  assert.equal(summary.counts.compactions, 0);
+});
+
+test("known credentials are absent from events and message blobs", async () => {
+  const token = "test-gateway-secret-1234",
+    key = "test-model-key-1234";
+  const result = await runCli(["run", "read"], {
+    script: [
+      { toolCalls: [{ name: "execute", args: { command: `printf ${token}` } }] },
+      { text: "a".repeat(70000) + key },
+    ],
+    toolServers: [
+      {
+        name: "docs",
+        url: "http://localhost:1",
+        tools: [],
+        tokenEnv: "TEST_TOKEN",
+        description: "Docs",
+      },
+    ],
+    env: { TEST_TOKEN: token, OPENROUTER_API_KEY: key },
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const { read } = await exported(result.threadId!);
+  for (const file of ["events.jsonl", "summary.json"]) {
+    assert.ok(!read(file).includes(token));
+    assert.ok(!read(file).includes(key));
+  }
+  assert.ok(read("events.jsonl").includes("[REDACTED:TEST_TOKEN]"));
+  assert.ok(read("events.jsonl").includes("[REDACTED:OPENROUTER_API_KEY]"));
+});
+
+test("Deep Agents summarization changes the input and records compaction", async () => {
+  const toolCalls = [{ name: "eval", args: { code: "1" } }];
+  const run = await runCli(["run", "summarize"], {
+    maxModelCalls: 6,
+    script: [
+      { text: "small", toolCalls },
+      { toolCalls },
+      { text: "x".repeat(750000), toolCalls },
+      { text: "done" },
+    ],
+  });
+  assert.equal(run.exitCode, 0, run.stderr.slice(0, 500));
+  const { events, summary } = await exported(run.threadId!);
+  assert.ok(summary.counts.compactions > 0);
+  const index = events.findIndex((e) => e.kind === "compaction");
+  assert.equal(events[index + 1]?.kind, "model_call");
+  const last = events.filter((e) => e.kind === "model_call").at(-1)!;
+  assert.ok(JSON.stringify(last.payload.input).includes("summarization"));
+});

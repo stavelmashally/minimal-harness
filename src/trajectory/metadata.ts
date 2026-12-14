@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { Config } from "../config.ts";
 import type { RunSpanRef } from "../telemetry.ts";
 import type { RunStart } from "./events.ts";
-import { sha256, sortedJson } from "./store.ts";
+import { sha256, sortedJson } from "./content.ts";
 
 const root = new URL("../../", import.meta.url);
 const pkg = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
@@ -27,7 +27,7 @@ export function runMetadata(
   config: Config,
   mode: RunStart["mode"],
   trace: RunSpanRef | undefined,
-): RunStart {
+): Omit<RunStart, "system_prompt" | "tool_definitions"> {
   const { image, lifetimeSeconds, yieldSeconds, requestTimeoutSeconds } = config.sandbox;
   const model = config.model.provider === "scripted" ? "scripted" : config.model.name;
   const settings = {

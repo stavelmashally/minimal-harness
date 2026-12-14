@@ -11,6 +11,8 @@ export interface Usage {
 }
 
 export interface ModelCall {
+  input_refs?: string[];
+  input: unknown[];
   attempt: number;
   status: "ok" | "error";
   output: {
@@ -30,6 +32,10 @@ export interface RunStart {
   trace_id: string | null;
   span_id: string | null;
   model: string;
+  system_prompt: string;
+  tool_definitions: unknown[];
+  system_prompt_ref?: string;
+  tool_definitions_ref?: string;
   model_params: Record<string, unknown>;
   config_hash: string;
   git_commit: string | null;
@@ -59,6 +65,7 @@ export type EventData =
       { sandbox_id: string; created: boolean; workspace_reset: boolean }
     >
   | Entry<"user_message", "user", { text: string }>
+  | Entry<"compaction", "harness", { removed_refs: string[]; added_refs: string[] }>
   | Entry<"model_call", "agent", ModelCall>
   | Entry<
       "gateway_call",

@@ -1,3 +1,5 @@
+import { createFilesystemMiddleware } from "deepagents";
+import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { AIMessage, ToolMessage } from "@langchain/core/messages";
 import { ModelRecorder } from "./trajectory/callback.ts";
@@ -6,6 +8,7 @@ import { runMetadata } from "./trajectory/metadata.ts";
 import pg from "pg";
 import {
   buildAgent,
+  systemPrompt,
   buildStateReader,
   isModelCallLimitError,
   saveWorkspaceReset,
@@ -142,10 +145,11 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       intent.threadId === undefined ? undefined : await threads.findOpen(intent.threadId);
     const threadId: ThreadId = thread ? thread.id : newThreadId();
     // The reader runs no code, so its code runtime has no bindings and never starts a worker.
+    const readerRuntime = new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds });
     const reader = buildStateReader({
       model: createModel(config.model),
       checkpointer,
-      codeRuntime: new CodeRuntime({ limitSeconds: config.limits.evalTimeoutSeconds }),
+      codeRuntime: readerRuntime,
       limits: config.limits,
     });
     const claim = await claimThread(config.databaseUrl, threadId, () =>
@@ -166,7 +170,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
     const interrupted = intent.kind === "resume" ? await threads.lastRunSpan(threadId) : undefined;
     yield { type: "run_started", threadId };
     const runTrace = startRunTrace(threadId, interrupted);
-    const recorder = new Recorder(pool, threadId);
+    const recorder = new Recorder(pool, threadId, config);
     const models = new ModelRecorder(recorder);
     const intents = new IntentRecords(pool, recorder);
     const callRecords = new CallRecords(pool, recorder);
@@ -192,7 +196,14 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       await recorder.write({
         kind: "run_started",
         source: "harness",
-        payload: runMetadata(config, intent.kind, runTrace.ref),
+        payload: {
+          ...runMetadata(config, intent.kind, runTrace.ref),
+          system_prompt: systemPrompt(config.sandbox.yieldSeconds, gateway.servers()),
+          tool_definitions: [
+            readerRuntime.evalTool,
+            ...(createFilesystemMiddleware().tools ?? []).filter((t) => t.name === "execute"),
+          ].map((t) => convertToOpenAITool(t)),
+        },
       });
       // Written when the run starts: a run that `kill -9` stops never reaches its end.
       await threads.recordRunSpan(threadId, runTrace.ref);

@@ -4,7 +4,8 @@ import pg from "pg";
 import type { Config } from "../config.ts";
 import { busyError, RunLock } from "../run-state.ts";
 import { UsageError, type ThreadId } from "../types.ts";
-import { readEvents, sortedJson } from "./store.ts";
+import { sortedJson } from "./content.ts";
+import { readEvents } from "./store.ts";
 import { summarize } from "./summary.ts";
 
 export async function exportThread(config: Config, threadId: ThreadId, out = "exports") {

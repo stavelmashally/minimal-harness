@@ -230,7 +230,7 @@ export const interruptionGuard = (
         try {
           const result = await capturedResult.run(observation, () => handler(request));
           if (ToolMessage.isInstance(result)) {
-            if (name === "eval") observation.output = result.text;
+            if (!observation.output && result.status === "error") observation.output = result.text;
             if (result.status === "error") observation.error = result.text;
           }
           return result;

@@ -8,7 +8,10 @@ import type { Recorder } from "./store.ts";
 export class ModelRecorder extends BaseCallbackHandler {
   name = "trajectory";
   private readonly recorder: Recorder;
-  private readonly pending = new Map<string, { started: Date; attempt: number }>();
+  private readonly pending = new Map<
+    string,
+    { started: Date; attempt: number; input: unknown[] }
+  >();
   private readonly attempts = new Map<string, number>();
   count = 0;
   finalAnswer?: string;
@@ -18,11 +21,15 @@ export class ModelRecorder extends BaseCallbackHandler {
     this.recorder = recorder;
   }
 
-  override handleChatModelStart(_: unknown, _messages: BaseMessage[][], id: string, parent = id) {
+  override handleChatModelStart(_: unknown, messages: BaseMessage[][], id: string, parent = id) {
     this.recorder.abort.signal.throwIfAborted();
     const attempt = (this.attempts.get(parent) ?? 0) + 1;
     this.attempts.set(parent, attempt);
-    this.pending.set(id, { started: new Date(), attempt });
+    this.pending.set(id, {
+      started: new Date(),
+      attempt,
+      input: (messages[0] ?? []).map((m) => m.toDict()),
+    });
     this.finalAnswer = undefined;
   }
 
@@ -70,12 +77,16 @@ export class ModelRecorder extends BaseCallbackHandler {
     });
   }
 
-  private async finish(id: string, fields: Omit<ModelCall, "attempt">) {
+  private async finish(id: string, fields: Omit<ModelCall, "attempt" | "input">) {
     const start = this.pending.get(id);
     if (!start) return;
     this.pending.delete(id);
     await this.recorder.write(
-      { kind: "model_call", source: "agent", payload: { ...fields, attempt: start.attempt } },
+      {
+        kind: "model_call",
+        source: "agent",
+        payload: { ...fields, attempt: start.attempt, input: start.input },
+      },
       start.started,
       new Date(),
     );
