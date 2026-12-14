@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runCli, startCli } from "./helpers/cli.ts";
 import { destroyTrackedSandboxes, destroySandboxOf } from "./helpers/services.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 const execute = (...commands: string[]) => ({
   toolCalls: commands.map((command) => ({ name: "execute", args: { command } })),

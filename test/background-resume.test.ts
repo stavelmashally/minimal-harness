@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { logPathOf } from "../src/process-manager.ts";
 import type { Script } from "../src/scripted-model.ts";
@@ -14,7 +14,7 @@ import {
   sandboxIsGone,
 } from "./helpers/services.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 const execute = (command: string) => ({ toolCalls: [{ name: "execute", args: { command } }] });
 

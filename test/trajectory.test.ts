@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTestToolServer } from "./helpers/mcp-server.ts";
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterEach, test } from "node:test";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
 import { setupSchema } from "../src/threads.ts";
@@ -14,7 +14,7 @@ import { runCli } from "./helpers/cli.ts";
 import { createFreshDatabase, destroyTrackedSandboxes, withCleanup } from "./helpers/services.ts";
 import { exported } from "./helpers/trajectory.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 test("export keeps each attempt, the task and the run times", async () => {
   const result = await runCli(["run", "answer", "--task", "one"], {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { AIMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import pg from "pg";
 import { runCli, startCli } from "./helpers/cli.ts";
@@ -27,7 +27,7 @@ import { runLockName } from "../src/run-state.ts";
 import type { Script } from "../src/scripted-model.ts";
 import type { ThreadId } from "../src/types.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 /** A child that should end at once, or stay held, is killed after this time, so that a fault fails the test and does not hang it. */
 const HANG_LIMIT_MS = 240_000;

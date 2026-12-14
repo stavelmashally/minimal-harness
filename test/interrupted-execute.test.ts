@@ -1,6 +1,6 @@
 import { exported } from "./helpers/trajectory.ts";
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import type { ToolMessage } from "@langchain/core/messages";
 import pg from "pg";
 import { runCli, startCli, type RunningCli } from "./helpers/cli.ts";
@@ -27,7 +27,7 @@ import {
 import { createFreshDatabase, destroyTrackedSandboxes } from "./helpers/services.ts";
 import type { Script } from "../src/scripted-model.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 /** Long enough that each command of these tests ends inside the yield window, or is killed there. */
 const YIELD_SECONDS = 60;

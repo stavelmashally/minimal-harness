@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
-import { after } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { runCli } from "./helpers/cli.ts";
 import { destroyTrackedSandboxes, serviceEnv } from "./helpers/services.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 const script = [{ text: "Done." }];
 

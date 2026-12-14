@@ -56,7 +56,7 @@ export interface SandboxProxy {
   close(): Promise<void>;
 }
 
-export async function startSandboxProxy(): Promise<SandboxProxy> {
+export async function startSandboxProxy(beforeCreate?: Promise<void>): Promise<SandboxProxy> {
   const target = new URL(`http://${serviceEnv.OPENSANDBOX_DOMAIN}`);
   const seen: SandboxRequest[] = [];
   const rules: Rule[] = [];
@@ -72,6 +72,14 @@ export async function startSandboxProxy(): Promise<SandboxProxy> {
       body: body.toString("utf8"),
     };
     seen.push(request);
+    if (beforeCreate && request.method === "POST" && request.path === "/v1/sandboxes") {
+      try {
+        await beforeCreate;
+      } catch {
+        outgoing.writeHead(503).end();
+        return;
+      }
+    }
     const index = rules.findIndex((rule) => rule.match(request));
     const rule = index < 0 ? undefined : rules.splice(index, 1)[0];
     rule?.arrived();

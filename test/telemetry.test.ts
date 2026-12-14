@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { runCli, startCli, type CliOptions } from "./helpers/cli.ts";
 import { OtlpReceiver, type Span } from "./helpers/otlp.ts";
 import { destroyTrackedSandboxes, destroySandboxOf, sandboxIdOf } from "./helpers/services.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 let receiver: OtlpReceiver;
 beforeEach(async () => {

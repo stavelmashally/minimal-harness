@@ -1,7 +1,7 @@
 import { exported } from "./helpers/trajectory.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import type { ToolMessage } from "@langchain/core/messages";
 import { runCli, startCli, type CliOptions } from "./helpers/cli.ts";
 import {
@@ -20,7 +20,7 @@ import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.t
 import { destroyTrackedSandboxes } from "./helpers/services.ts";
 import type { Script } from "../src/scripted-model.ts";
 
-after(destroyTrackedSandboxes);
+afterEach(destroyTrackedSandboxes);
 
 const HANG_LIMIT = { timeoutMs: 240_000 };
 const TOKEN = `docs-${randomUUID()}`;
