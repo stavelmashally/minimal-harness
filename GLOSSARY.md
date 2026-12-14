@@ -73,3 +73,23 @@ _Avoid_: Call record, execution log, lock
 **Call Record**:
 The durable row that the tool gateway writes for each gateway tool call that may reach its tool server, before the request goes out. Its state is `started`, `succeeded` (the tool server answered with a result), `failed` (the tool server answered with an error), or `unknown` (any other end after the request went out). A call record that is `started` or `unknown` is a call that may have reached the tool server and had an effect. A call with no call record did not go out.
 _Avoid_: Call log, audit row, intent record
+
+### Records for graders
+
+**Trajectory**
+The events of one thread in the order in which the harness wrote them. The harness can only add events.
+
+**Event**
+One record in a trajectory. It has a kind, a source, and a start time. An event that takes time also has an end time.
+
+**Action**
+An execute or eval request that the harness saves with the intent record.
+
+**Observation**
+The result of an action. The tool call ID links the observation to the action.
+
+**Task Summary**
+The cost, times, token totals, and counts that the harness calculates from the trajectory.
+
+**Final State**
+The copy of the workspace and the file list that the export takes from the sandbox.

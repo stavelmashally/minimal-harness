@@ -1,0 +1,67 @@
+import type { Config } from "../config.ts";
+import type { RunOutcome } from "../types.ts";
+
+export interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+}
+
+export interface ModelCall {
+  attempt: number;
+  status: "ok" | "error";
+  output: {
+    text: string;
+    reasoning: unknown;
+    tool_calls: { id?: string; name: string; args: Record<string, unknown> }[];
+  } | null;
+  error: string | null;
+  finish_reason: string | null;
+  response_id: string | null;
+  usage: Usage | null;
+  cost: null;
+}
+
+export interface RunStart {
+  mode: "new" | "resume";
+  trace_id: string | null;
+  span_id: string | null;
+  model: string;
+  model_params: Record<string, unknown>;
+  config_hash: string;
+  git_commit: string | null;
+  harness_version: string;
+  package_versions: Record<string, string>;
+  sandbox_image: string;
+  sandbox_image_digest: string | null;
+  limits: Config["limits"];
+}
+
+type Entry<K, S, P> = { kind: K; source: S; payload: P };
+export type EventData =
+  | Entry<"thread_started", "harness", { schema_version: "trajectory-v1"; task_id?: string }>
+  | Entry<"run_started", "harness", RunStart>
+  | Entry<
+      "sandbox_setup",
+      "harness",
+      { sandbox_id: string; created: boolean; workspace_reset: boolean }
+    >
+  | Entry<"user_message", "user", { text: string }>
+  | Entry<"model_call", "agent", ModelCall>
+  | Entry<"final_answer", "agent", { text: string }>
+  | Entry<
+      "run_ended",
+      "harness",
+      { outcome: RunOutcome; error: string | null; model_calls: number }
+    >;
+
+export type Event = EventData & {
+  event_id: string;
+  thread_id: string;
+  run_id: string | null;
+  tool_call_id: string | null;
+  started_at: Date;
+  ended_at: Date | null;
+};

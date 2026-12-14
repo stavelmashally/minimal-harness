@@ -1,0 +1,90 @@
+import type { Event } from "./events.ts";
+
+type Interval = [number, number];
+function duration(intervals: Interval[]) {
+  let end = 0,
+    total = 0;
+  for (const [a, b] of intervals.toSorted(([a], [b]) => a - b)) {
+    total += Math.max(0, b - Math.max(a, end));
+    end = Math.max(end, b);
+  }
+  return total;
+}
+
+export function summarize(events: Event[]) {
+  const first = events[0];
+  if (first?.kind !== "thread_started") throw new Error("The trajectory has no thread start.");
+  const working: Interval[] = [],
+    setup: Interval[] = [],
+    model: Interval[] = [];
+  const tokens = { input: 0, output: 0, cached_input: 0, cache_write: 0, reasoning: 0 };
+  const counts = {
+    model_calls: 0,
+    failed_model_calls: 0,
+    execute: 0,
+    eval: 0,
+    gateway_calls: 0,
+    interrupted_actions: 0,
+    compactions: 0,
+  };
+  let run: Interval | undefined;
+  let outcome: string | null = null;
+  for (const event of events) {
+    const start = event.started_at.getTime(),
+      end = event.ended_at?.getTime() ?? start;
+    if (run && event.kind !== "run_started") run[1] = Math.max(run[1], end);
+    switch (event.kind) {
+      case "run_started":
+        run = [start, start];
+        working.push(run);
+        outcome = null;
+        break;
+      case "run_ended":
+        outcome = event.payload.outcome;
+        break;
+      case "sandbox_setup":
+        setup.push([start, end]);
+        break;
+      case "model_call": {
+        model.push([start, end]);
+        counts.model_calls++;
+        if (event.payload.status === "error") counts.failed_model_calls++;
+        const usage = event.payload.usage;
+        if (usage) {
+          tokens.input += usage.input_tokens;
+          tokens.output += usage.output_tokens;
+          tokens.cached_input += usage.cached_input_tokens;
+          tokens.cache_write += usage.cache_write_tokens;
+          tokens.reasoning += usage.reasoning_tokens;
+        }
+        break;
+      }
+    }
+  }
+  const work = duration(working);
+  return {
+    schema_version: first.payload.schema_version,
+    thread_id: first.thread_id,
+    task_id: first.payload.task_id ?? null,
+    runs: working.length,
+    last_outcome: outcome,
+    latency_ms: {
+      wall: Math.max(0, (working.at(-1)?.[1] ?? 0) - first.started_at.getTime()),
+      working: work,
+      setup: duration(setup),
+      model: duration(model),
+      execute: 0,
+      eval: 0,
+      gateway: 0,
+      harness: Math.max(0, work - duration([...setup, ...model])),
+    },
+    cost_usd: {
+      total: null,
+      provider: 0,
+      computed: 0,
+      model_calls_without_cost: counts.model_calls,
+    },
+    tokens,
+    counts,
+  };
+}

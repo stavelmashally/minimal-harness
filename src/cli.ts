@@ -1,3 +1,4 @@
+import { exportThread } from "./trajectory/export.ts";
 import { parseArgs } from "node:util";
 import { checksFor, runStartChecks } from "./checks.ts";
 import { ConfigError, loadConfig } from "./config.ts";
@@ -14,12 +15,14 @@ const EXIT_CODES = {
   stopped_at_limit: 3,
 } as const satisfies Record<RunOutcome, number>;
 
-const USAGE = `Usage: run "<prompt>" [--thread <id>]
+const USAGE = `Usage: run "<prompt>" [--thread <id> | --task <id>]
+       export <thread> [--out <dir>]
        resume <thread>
        end <thread>`;
 
 type Command =
-  | { kind: "run"; prompt: string; threadId?: ThreadId }
+  | { kind: "run"; prompt: string; threadId?: ThreadId; taskId?: string }
+  | { kind: "export"; threadId: ThreadId; out?: string }
   | { kind: "resume"; threadId: ThreadId }
   | { kind: "end"; threadId: ThreadId };
 
@@ -27,15 +30,27 @@ function parseCommand(argv: string[]): Command {
   try {
     const { values, positionals } = parseArgs({
       args: argv,
-      options: { thread: { type: "string" } },
+      options: { thread: { type: "string" }, task: { type: "string" }, out: { type: "string" } },
       allowPositionals: true,
     });
     const [name, argument, ...rest] = positionals;
     if (argument && rest.length === 0) {
-      if (name === "run") {
-        return { kind: "run", prompt: argument, threadId: values.thread as ThreadId | undefined };
+      if (name === "export" && values.thread === undefined && values.task === undefined)
+        return { kind: name, threadId: argument as ThreadId, out: values.out };
+      if (values.out !== undefined) throw new UsageError(USAGE);
+      if (name === "run" && values.task !== "" && !(values.task && values.thread !== undefined)) {
+        return {
+          kind: "run",
+          prompt: argument,
+          taskId: values.task,
+          threadId: values.thread as ThreadId | undefined,
+        };
       }
-      if ((name === "end" || name === "resume") && values.thread === undefined) {
+      if (
+        (name === "end" || name === "resume") &&
+        values.thread === undefined &&
+        values.task === undefined
+      ) {
         return { kind: name, threadId: argument as ThreadId };
       }
     }
@@ -85,6 +100,10 @@ async function main(argv: string[]): Promise<number> {
   for (const { service, problem, fix } of problems)
     console.error(`error: ${service}: ${problem} ${fix}`);
   if (problems.length > 0) return USAGE_ERROR;
+  if (command.kind === "export") {
+    console.log(await exportThread(config, command.threadId, command.out));
+    return 0;
+  }
   if (command.kind === "end") {
     await endThread(config, command.threadId);
     console.log(`thread: ${command.threadId}`);
@@ -97,7 +116,7 @@ async function main(argv: string[]): Promise<number> {
   const events =
     command.kind === "resume"
       ? resume(config, command.threadId)
-      : run(config, command.prompt, command.threadId);
+      : run(config, command.prompt, command.threadId, command.taskId);
   try {
     for await (const event of events) {
       render(event);
