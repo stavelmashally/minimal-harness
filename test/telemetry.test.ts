@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { readTelemetryConfig, requestAttributes } from "../src/telemetry.ts";
 import { runCli, startCli, type CliOptions } from "./helpers/cli.ts";
 import { OtlpReceiver, type Span } from "./helpers/otlp.ts";
 import { destroyTrackedSandboxes, destroySandboxOf, sandboxIdOf } from "./helpers/services.ts";
@@ -23,7 +24,13 @@ const twoStepScript: CliOptions["script"] = [
   {
     text: "I run a command.",
     toolCalls: [{ name: "execute", args: { command: COMMAND } }],
-    usage: { inputTokens: 120, outputTokens: 30 },
+    usage: {
+      inputTokens: 120,
+      outputTokens: 30,
+      cachedInputTokens: 42,
+      cacheWriteTokens: 13,
+      reasoningTokens: 7,
+    },
   },
   { text: "The command ended.", usage: { inputTokens: 200, outputTokens: 12 } },
 ];
@@ -60,6 +67,52 @@ async function runWithFailures(env: Record<string, string>) {
 }
 
 describe("telemetry", () => {
+  test("only standard inference settings go into request attributes", () => {
+    assert.deepEqual(
+      requestAttributes({
+        temperature: 0,
+        max_tokens: 512,
+        top_k: 10,
+        top_p: 0.9,
+        seed: 0,
+        frequency_penalty: 0.2,
+        presence_penalty: 0.1,
+        n: 2,
+        stop: "END",
+        response_format: { type: "json_schema" },
+        apiKey: "secret",
+        user: "private",
+      }),
+      {
+        "gen_ai.request.temperature": 0,
+        "gen_ai.request.max_tokens": 512,
+        "gen_ai.request.top_k": 10,
+        "gen_ai.request.top_p": 0.9,
+        "gen_ai.request.seed": 0,
+        "gen_ai.request.frequency_penalty": 0.2,
+        "gen_ai.request.presence_penalty": 0.1,
+        "gen_ai.request.choice.count": 2,
+        "gen_ai.request.stop_sequences": ["END"],
+        "gen_ai.output.type": "json",
+      },
+    );
+    assert.deepEqual(requestAttributes({ n: 1, stop: [], tools: [], temperature: undefined }), {});
+  });
+
+  test("the endpoint does not select the content policy", () => {
+    for (const endpoint of ["http://phoenix:6006", receiver.endpoint]) {
+      const env = { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint };
+      assert.equal(readTelemetryConfig(env).captureContent, false);
+      for (const mode of ["", "NO_CONTENT", "SPAN_ONLY"]) {
+        assert.equal(
+          readTelemetryConfig({ ...env, OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: mode })
+            .captureContent,
+          mode === "SPAN_ONLY",
+        );
+      }
+    }
+  });
+
   test("a run is one trace with a span for the run, each model call and each execute call", async () => {
     const result = await runCli(["run", "run a command"], {
       script: twoStepScript,
@@ -78,6 +131,8 @@ describe("telemetry", () => {
 
     assert.equal(run?.parentSpanId, undefined);
     assert.equal(run?.kind, "INTERNAL");
+    assert.equal(run?.name, "invoke_agent minimal-harness");
+    assert.equal(run?.attributes["gen_ai.agent.name"], "minimal-harness");
     assert.equal(run?.attributes["gen_ai.operation.name"], "invoke_agent");
     for (const child of [...chats, ...tools]) assert.equal(child.parentSpanId, run?.spanId);
     for (const span of receiver.spans) {
@@ -102,6 +157,9 @@ describe("telemetry", () => {
     assert.equal(chats[0]?.attributes["gen_ai.response.model"], "scripted:v1");
     assert.equal(chats[0]?.attributes["gen_ai.usage.input_tokens"], 120);
     assert.equal(chats[0]?.attributes["gen_ai.usage.output_tokens"], 30);
+    assert.equal(chats[0]?.attributes["gen_ai.usage.cache_read.input_tokens"], 42);
+    assert.equal(chats[0]?.attributes["gen_ai.usage.cache_write.input_tokens"], 13);
+    assert.equal(chats[0]?.attributes["gen_ai.usage.reasoning.output_tokens"], 7);
     assert.deepEqual(chats[0]?.attributes["gen_ai.response.finish_reasons"], ["tool_calls"]);
     assert.equal(chats[1]?.attributes["gen_ai.usage.input_tokens"], 200);
     assert.equal(chats[1]?.attributes["gen_ai.usage.output_tokens"], 12);
@@ -219,7 +277,7 @@ describe("telemetry", () => {
       for (const key of Object.keys(span.attributes)) {
         assert.doesNotMatch(
           key,
-          /input\.messages|output\.messages|system_instructions|tool\.call\.(arguments|result)/,
+          /input\.messages|output\.messages|system_instructions|tool\.(definitions|description)|tool\.call\.(arguments|result)/,
         );
       }
     }
@@ -300,11 +358,32 @@ describe("telemetry", () => {
     });
     assert.equal(result.exitCode, 0, result.stderr);
 
+    const [run] = only(receiver.spans, "invoke_agent");
+    assert.deepEqual(JSON.parse(String(run?.attributes["gen_ai.input.messages"])), [
+      { role: "user", parts: [{ type: "text", content: "a private prompt" }] },
+    ]);
+    assert.deepEqual(JSON.parse(String(run?.attributes["gen_ai.output.messages"])), [
+      { role: "assistant", parts: [{ type: "text", content: "The command ended." }] },
+    ]);
+    const tools = JSON.parse(String(run?.attributes["gen_ai.tool.definitions"]));
+    assert.deepEqual(
+      tools.map((t: { name: string }) => t.name),
+      ["eval", "execute"],
+    );
+    for (const span of receiver.spans) {
+      assert.equal(span.attributes["input.value"], undefined);
+      assert.equal(span.attributes["output.value"], undefined);
+    }
     const [first] = only(receiver.spans, "chat");
+    assert.equal(
+      first?.attributes["gen_ai.tool.definitions"],
+      run?.attributes["gen_ai.tool.definitions"],
+    );
     assert.match(String(first?.attributes["gen_ai.input.messages"]), /a private prompt/);
     assert.match(String(first?.attributes["gen_ai.system_instructions"]), /execute/);
     assert.match(String(first?.attributes["gen_ai.output.messages"]), /I run a command\./);
     const [tool] = only(receiver.spans, "execute_tool");
+    assert.ok(tool?.attributes["gen_ai.tool.description"]);
     assert.match(String(tool?.attributes["gen_ai.tool.call.arguments"]), /secret-output/);
     assert.match(String(tool?.attributes["gen_ai.tool.call.result"]), /secret-output/);
   });

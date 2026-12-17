@@ -7,9 +7,9 @@ status: proposed
 An eval grader must examine what the agent did, what it saw, what it cost and how long it took. The OpenTelemetry trace cannot be that record:
 
 - The batch exporter can lose the last spans at exit or after `kill -9`.
-- Each attribute is cut at 16,384 characters.
-- Content capture is off by default.
-- Jaeger memory storage loses all data when it stops.
+- Attribute length limits can cause incomplete messages.
+- Content capture can be off. Only local Phoenix enables it by default.
+- A trace backend can delete data under its retention policy.
 
 The checkpoint cannot be that record either. It keeps the message state of the agent, not timing, cost, gateway calls or model-call retries, and context summarization replaces old messages.
 

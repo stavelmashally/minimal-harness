@@ -24,6 +24,7 @@ import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import type { Serialized } from "@langchain/core/load/serializable";
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatGeneration, LLMResult } from "@langchain/core/outputs";
+import type { RawUsage } from "./trajectory/cost.ts";
 import type { CallEnd } from "./call-records.ts";
 import { ConfigError } from "./config.ts";
 import { executeStateOf } from "./process-manager.ts";
@@ -41,6 +42,23 @@ export const GENAI = {
   attr: {
     operationName: "gen_ai.operation.name",
     providerName: "gen_ai.provider.name",
+    agentName: "gen_ai.agent.name",
+    reasoningTokens: "gen_ai.usage.reasoning.output_tokens",
+    responseId: "gen_ai.response.id",
+    toolDefinitions: "gen_ai.tool.definitions",
+    toolDescription: "gen_ai.tool.description",
+    outputType: "gen_ai.output.type",
+    stopSequences: "gen_ai.request.stop_sequences",
+    numericRequest: {
+      temperature: "gen_ai.request.temperature",
+      max_tokens: "gen_ai.request.max_tokens",
+      top_p: "gen_ai.request.top_p",
+      top_k: "gen_ai.request.top_k",
+      frequency_penalty: "gen_ai.request.frequency_penalty",
+      presence_penalty: "gen_ai.request.presence_penalty",
+      seed: "gen_ai.request.seed",
+      n: "gen_ai.request.choice.count",
+    },
     conversationId: "gen_ai.conversation.id",
     requestModel: "gen_ai.request.model",
     responseModel: "gen_ai.response.model",
@@ -105,8 +123,6 @@ const FLUSH_BOUND_MS = 3000;
  * its last half second, so the trace that a resumed run links to has data.
  */
 const EXPORT_DELAY_MS = 500;
-/** A longer string attribute, for example captured content, is cut to this many characters. */
-const MAX_ATTRIBUTE_CHARS = 16_384;
 const METRIC_INTERVAL_MS = 10_000;
 
 type Protocol = "http/protobuf" | "http/json";
@@ -213,12 +229,6 @@ export function startTelemetry(env: NodeJS.ProcessEnv = process.env): void {
 
   const tracerProvider = new BasicTracerProvider({
     resource,
-    spanLimits: {
-      attributeValueLengthLimit:
-        env.OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT || env.OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT
-          ? undefined
-          : MAX_ATTRIBUTE_CHARS,
-    },
     spanProcessors: config.traces
       ? [
           new BatchSpanProcessor(
@@ -328,6 +338,7 @@ export interface GatewayCall {
 
 /** The span of one gateway tool call. The content functions run only when content capture is on. */
 export interface GatewayCallSpan {
+  describe(description: () => string): void;
   /** The call record of the call and the state that it ended with. */
   recorded(callId: string, state: CallEnd): void;
   succeeded(result: () => string): void;
@@ -344,10 +355,11 @@ export interface RunTrace {
   readonly ref: RunSpanRef | undefined;
   readonly gatewayCall: GatewayTracer;
   /** Close the trace. A second call does nothing. */
-  end(outcome: RunOutcome, error?: unknown): void;
+  end(outcome: RunOutcome, error?: unknown, answer?: string): void;
 }
 
 const NO_GATEWAY_SPAN: GatewayCallSpan = {
+  describe: () => {},
   recorded: () => {},
   succeeded: () => {},
   failed: () => {},
@@ -369,21 +381,37 @@ const openTraces = new Set<RunTrace>();
  * Open the trace of one run. The thread ID is the conversation ID on every span. A resumed run
  * gives the run span of the interrupted run, and its run span links to it.
  */
-export function startRunTrace(threadId: ThreadId, resumes?: RunSpanRef): RunTrace {
+export function startRunTrace(
+  threadId: ThreadId,
+  resumes: RunSpanRef | undefined,
+  prompt: string | undefined,
+  tools: readonly FunctionTool[],
+): RunTrace {
   if (!active) return NO_TRACE;
   const { instruments, captureContent } = active;
   const base: Attributes = { [GENAI.attr.conversationId]: threadId };
   const startedAt = performance.now();
-  const span = instruments.tracer.startSpan(GENAI.operation.invokeAgent, {
+  const span = instruments.tracer.startSpan(`${GENAI.operation.invokeAgent} ${SERVICE_NAME}`, {
     kind: SpanKind.INTERNAL,
-    attributes: { ...base, [GENAI.attr.operationName]: GENAI.operation.invokeAgent },
+    attributes: {
+      ...base,
+      [GENAI.attr.operationName]: GENAI.operation.invokeAgent,
+      [GENAI.attr.agentName]: SERVICE_NAME,
+    },
     ...(resumes && { links: [{ context: { ...resumes, traceFlags: TraceFlags.SAMPLED } }] }),
   });
+  if (captureContent) {
+    span.setAttribute(GENAI.attr.toolDefinitions, toolDefinitions(tools));
+    if (prompt !== undefined) {
+      span.setAttribute(GENAI.attr.inputMessages, textMessage("user", prompt));
+    }
+  }
   const handler = new GenAiCallbackHandler(
     instruments,
     captureContent,
     base,
     trace.setSpan(ROOT_CONTEXT, span),
+    tools,
   );
   let ended = false;
   const { traceId, spanId } = span.spanContext();
@@ -391,7 +419,7 @@ export function startRunTrace(threadId: ThreadId, resumes?: RunSpanRef): RunTrac
     callbacks: [handler],
     ref: { traceId, spanId },
     gatewayCall: (call, args) => handler.startGatewayCall(call, args),
-    end(outcome, error) {
+    end(outcome, error, answer) {
       if (ended) return;
       ended = true;
       openTraces.delete(runTrace);
@@ -399,6 +427,9 @@ export function startRunTrace(threadId: ThreadId, resumes?: RunSpanRef): RunTrac
       handler.endPending(error ?? new Error(outcome));
       const failed = outcome !== "completed";
       const errorType = failed ? errorTypeOf(error) : undefined;
+      if (captureContent && !failed && answer !== undefined) {
+        span.setAttribute(GENAI.attr.outputMessages, textMessage("assistant", answer));
+      }
       span.setAttribute(GENAI.attr.runOutcome, outcome);
       if (errorType) span.setAttribute(GENAI.attr.errorType, errorType);
       if (failed) {
@@ -422,6 +453,10 @@ interface Pending {
   readonly toolName?: string;
   readonly startedAt: number;
   readonly metricAttributes: Attributes;
+}
+
+function textMessage(role: "user" | "assistant", content: string): string {
+  return JSON.stringify([{ role, parts: [{ type: "text", content }] }]);
 }
 
 const textOf = (message: BaseMessage): string => message.text;
@@ -449,6 +484,35 @@ function messagePart(message: BaseMessage): { role: string; parts: unknown[] } {
   return { role: type === "human" ? "user" : type === "ai" ? "assistant" : type, parts };
 }
 
+interface FunctionTool {
+  type: string;
+  function: { name: string; description?: string };
+}
+
+function toolDefinitions(tools: readonly FunctionTool[]): string {
+  return JSON.stringify(tools.map((t) => ({ type: t.type, ...t.function })));
+}
+
+/** Only export known inference settings. Invocation parameters can include credentials. */
+export function requestAttributes(params: Record<string, unknown>): Attributes {
+  const attributes: Attributes = {};
+  for (const [key, name] of Object.entries(GENAI.attr.numericRequest)) {
+    const value = params[key];
+    if (typeof value === "number" && Number.isFinite(value) && !(key === "n" && value === 1)) {
+      attributes[name] = value;
+    }
+  }
+  const stop = typeof params.stop === "string" ? [params.stop] : params.stop;
+  if (Array.isArray(stop) && stop.length && stop.every((item) => typeof item === "string")) {
+    attributes[GENAI.attr.stopSequences] = stop;
+  }
+  const format = (params.response_format as { type?: string } | undefined)?.type;
+  if (format === "json_schema" || format === "json_object")
+    attributes[GENAI.attr.outputType] = "json";
+  if (format === "text") attributes[GENAI.attr.outputType] = "text";
+  return attributes;
+}
+
 class GenAiCallbackHandler extends BaseCallbackHandler {
   name = "minimal-harness-genai";
   override awaitHandlers = true;
@@ -456,6 +520,7 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
   private readonly captureContent: boolean;
   private readonly base: Attributes;
   private readonly parent: Context;
+  private readonly tools: readonly FunctionTool[];
   private readonly pending = new Map<string, Pending>();
   /** The context of each tool call span by tool call ID, for the gateway calls of an `eval` call. */
   private readonly toolContexts = new Map<string, Context>();
@@ -466,12 +531,14 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
     captureContent: boolean,
     base: Attributes,
     parent: Context,
+    tools: readonly FunctionTool[],
   ) {
     super();
     this.instruments = instruments;
     this.captureContent = captureContent;
     this.base = base;
     this.parent = parent;
+    this.tools = tools;
   }
 
   override handleChatModelStart(
@@ -483,11 +550,12 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
     _tags?: string[],
     metadata?: Record<string, unknown>,
   ): void {
-    const invocation = extraParams?.invocation_params as { model?: string } | undefined;
-    const model = String(metadata?.ls_model_name ?? invocation?.model ?? "");
+    const invocation = (extraParams?.invocation_params ?? {}) as Record<string, unknown>;
+    const model = String(metadata?.ls_model_name ?? invocation.model ?? "");
     const provider = String(metadata?.ls_provider ?? llm.id.at(-1) ?? "unknown");
     const attributes: Attributes = {
       ...this.base,
+      ...requestAttributes(invocation),
       [GENAI.attr.operationName]: GENAI.operation.chat,
       [GENAI.attr.providerName]: provider,
       ...(model && { [GENAI.attr.requestModel]: model }),
@@ -498,6 +566,15 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
       this.parent,
     );
     if (this.captureContent) {
+      // The scripted model binds the harness tools without reporting invocation parameters.
+      const tools = Array.isArray(invocation.tools)
+        ? invocation.tools.filter(
+            (t) => t?.type === "function" && typeof t.function?.name === "string",
+          )
+        : provider === "scripted"
+          ? this.tools
+          : [];
+      if (tools.length) span.setAttribute(GENAI.attr.toolDefinitions, toolDefinitions(tools));
       const [input = []] = messages;
       const system = input.filter((message) => message.type === "system");
       if (system.length > 0) {
@@ -530,7 +607,11 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
     const usage = AIMessage.isInstance(message) ? message.usage_metadata : undefined;
     const meta = (message?.response_metadata ?? {}) as Record<string, unknown>;
     const responseModel = meta.model_name ?? meta.model;
-    const finishReason = meta.finish_reason ?? meta.stop_reason;
+    const finishReason =
+      meta.finish_reason ?? meta.stop_reason ?? generation?.generationInfo?.finish_reason;
+    if (message?.id && !message.id.startsWith("run-")) {
+      entry.span.setAttribute(GENAI.attr.responseId, message.id);
+    }
 
     if (typeof responseModel === "string") {
       entry.span.setAttribute(GENAI.attr.responseModel, responseModel);
@@ -543,13 +624,17 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
         [GENAI.attr.inputTokens]: usage.input_tokens,
         [GENAI.attr.outputTokens]: usage.output_tokens,
       });
-      const details = usage.input_token_details;
-      if (details?.cache_read !== undefined) {
-        entry.span.setAttribute(GENAI.attr.cacheReadInputTokens, details.cache_read);
-      }
-      if (details?.cache_creation !== undefined) {
-        entry.span.setAttribute(GENAI.attr.cacheWriteInputTokens, details.cache_creation);
-      }
+      // LangChain can omit provider details such as OpenRouter cache writes.
+      const raw: RawUsage | undefined = output.llmOutput?.tokenUsage;
+      const reasoning =
+        usage.output_token_details?.reasoning ?? raw?.completion_tokens_details?.reasoning_tokens;
+      const read =
+        usage.input_token_details?.cache_read ?? raw?.prompt_tokens_details?.cached_tokens;
+      const write =
+        usage.input_token_details?.cache_creation ?? raw?.prompt_tokens_details?.cache_write_tokens;
+      if (reasoning !== undefined) entry.span.setAttribute(GENAI.attr.reasoningTokens, reasoning);
+      if (read !== undefined) entry.span.setAttribute(GENAI.attr.cacheReadInputTokens, read);
+      if (write !== undefined) entry.span.setAttribute(GENAI.attr.cacheWriteInputTokens, write);
       const attributes = {
         ...entry.metricAttributes,
         ...(typeof responseModel === "string" && { [GENAI.attr.responseModel]: responseModel }),
@@ -558,15 +643,8 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
       this.instruments.outputTokens.record(usage.output_tokens, attributes);
     }
     if (this.captureContent && message) {
-      entry.span.setAttribute(
-        GENAI.attr.outputMessages,
-        JSON.stringify([
-          {
-            ...messagePart(message),
-            ...(typeof finishReason === "string" && { finish_reason: finishReason }),
-          },
-        ]),
-      );
+      const result = messagePart(message);
+      entry.span.setAttribute(GENAI.attr.outputMessages, JSON.stringify([result]));
     }
     this.finish(entry, this.instruments.inferenceDuration);
   }
@@ -608,6 +686,7 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
     const attributes: Attributes = {
       ...this.base,
       [GENAI.attr.operationName]: GENAI.operation.executeTool,
+      [GENAI.attr.agentName]: SERVICE_NAME,
       [GENAI.attr.toolName]: name,
       [GENAI.attr.toolType]: GENAI.toolTypeFunction,
       ...(toolCallId && { [GENAI.attr.toolCallId]: toolCallId }),
@@ -618,7 +697,11 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
       this.parent,
     );
     if (toolCallId) this.toolContexts.set(toolCallId, trace.setSpan(this.parent, span));
-    if (this.captureContent) span.setAttribute(GENAI.attr.toolCallArguments, input);
+    if (this.captureContent) {
+      span.setAttribute(GENAI.attr.toolCallArguments, input);
+      const description = this.tools.find((t) => t.function.name === name)?.function.description;
+      if (description) span.setAttribute(GENAI.attr.toolDescription, description);
+    }
     this.pending.set(runId, {
       span,
       toolName: name,
@@ -659,6 +742,7 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
     const attributes: Attributes = {
       ...this.base,
       [GENAI.attr.operationName]: GENAI.operation.executeTool,
+      [GENAI.attr.agentName]: SERVICE_NAME,
       [GENAI.attr.toolName]: call.tool,
       [GENAI.attr.toolType]: GENAI.toolTypeExtension,
       [GENAI.attr.mcpMethodName]: GENAI.mcpToolsCall,
@@ -682,6 +766,9 @@ class GenAiCallbackHandler extends BaseCallbackHandler {
       },
     });
     return {
+      describe: (description) => {
+        if (this.captureContent) span.setAttribute(GENAI.attr.toolDescription, description());
+      },
       recorded: (callId, state) => {
         span.setAttributes({
           [GENAI.attr.gatewayCallId]: callId,

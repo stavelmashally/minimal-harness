@@ -168,7 +168,18 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
 
     const interrupted = intent.kind === "resume" ? await threads.lastRunSpan(threadId) : undefined;
     yield { type: "run_started", threadId };
-    const runTrace = startRunTrace(threadId, interrupted);
+    const toolDefinitions = [
+      readerRuntime.evalTool,
+      ...(createFilesystemMiddleware({ tools: ["read_file", "execute"] }).tools ?? []).filter(
+        (t) => t.name === "execute",
+      ),
+    ].map((t) => convertToOpenAITool(t));
+    const runTrace = startRunTrace(
+      threadId,
+      interrupted,
+      intent.kind === "new" ? intent.prompt : undefined,
+      toolDefinitions,
+    );
     const recorder = new Recorder(pool, threadId, config);
     const models = new ModelRecorder(recorder, config.priceTable);
     const intents = new IntentRecords(pool, recorder);
@@ -201,12 +212,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         payload: {
           ...runMetadata(config, intent.kind, runTrace.ref),
           system_prompt: systemPrompt(config.sandbox.yieldSeconds, gateway.servers()),
-          tool_definitions: [
-            readerRuntime.evalTool,
-            ...(createFilesystemMiddleware({ tools: ["read_file", "execute"] }).tools ?? []).filter(
-              (t) => t.name === "execute",
-            ),
-          ].map((t) => convertToOpenAITool(t)),
+          tool_definitions: toolDefinitions,
         },
       });
       // Written when the run starts: a run that `kill -9` stops never reaches its end.
@@ -318,7 +324,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       error = messageOf(failure ?? caught);
       failure ??= caught;
     }
-    runTrace.end(outcome, failure);
+    runTrace.end(outcome, failure, models.finalAnswer);
     yield { type: "run_ended", threadId, outcome, ...(error === undefined ? {} : { error }) };
   } finally {
     codeRuntime?.dispose();

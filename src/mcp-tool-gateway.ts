@@ -313,6 +313,8 @@ export class McpToolGateway implements ToolGateway {
     const connection = await this.connected(state, signal);
     const info = connection.tools.get(tool);
     if (info === undefined) throw this.missingTool(state, tool);
+    const description = info.description;
+    if (description) span.describe(() => this.scrub(description));
     await this.checkArguments(state, tool, info, args, signal);
 
     const callId = randomUUID();

@@ -73,7 +73,7 @@ You need only Docker with Compose. You do not need Node.js.
 
 The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. For a clean start, run `./scripts/setup.sh` first, then `docker compose down --volumes`, then step 3. Compose needs `.env`, so `down` fails before step 1 when `.env` does not exist.
 
-The first start pulls the images and builds the sandbox image. It takes a few minutes. The services are Postgres, OpenSandbox, Jaeger, a step that pulls the sandbox images and a step that builds the sandbox image from `sandbox/Dockerfile` (Ubuntu with Python, git and curl). The pull step pulls only an image that is missing, so a registry fault does not stop a run when the images are on the machine.
+The first start pulls the images and builds the sandbox image. It takes a few minutes. The services are Postgres, OpenSandbox, Arize Phoenix, a step that pulls the sandbox images and a step that builds the sandbox image from `sandbox/Dockerfile` (Ubuntu with Python, git and curl). The pull step pulls only an image that is missing, so a registry fault does not stop a run when the images are on the machine.
 
 Start a run:
 
@@ -105,6 +105,12 @@ HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "
 ```
 
 The image holds a copy of `examples/`. After you change a script or add one, build the image again: `docker compose build harness`. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/scripted-model.ts` has the full schema.
+
+Open [Phoenix](http://localhost:26006) and select **default → Sessions**. Each thread has one session. Each run has one trace. Select a run to see its prompt, model calls, tool arguments, results and final answer.
+
+To [change the OTLP/HTTP receiver](docs/guide.md#telemetry), set `OTEL_EXPORTER_OTLP_ENDPOINT` in `.env`. The harness can run without Phoenix. Check the content setting before you change the receiver. An explicit `SPAN_ONLY` applies to every receiver.
+
+**Privacy.** Local Phoenix stores trace content in the `phoenix-data` volume without authentication. The data can include secrets. Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=NO_CONTENT` to exclude content from new traces.
 
 More detail on each command, on crash and resume, on tool servers and on telemetry is in the [guide](docs/guide.md).
 
@@ -156,7 +162,7 @@ The default rate for a cache read or write is the input rate. A failed attempt h
 This runs commands and code that a language model wrote. Think before you run it near data that you care about.
 
 - A sandbox is a Docker container. A command in it runs as root in that container and has open outbound network access.
-- On Docker Desktop a sandbox can connect to the control API of the sandbox service, to Postgres and to Jaeger ([issue 34](https://github.com/stavelmashally/minimal-harness/issues/34)).
+- On Docker Desktop a sandbox can connect to the control API of the sandbox service, to Postgres and to Arize Phoenix ([issue 34](https://github.com/stavelmashally/minimal-harness/issues/34)).
 - The OpenSandbox server controls the Docker daemon of the host. Treat access to its API as root access to the host.
 - More notes are in the [guide](docs/guide.md#security-notes).
 

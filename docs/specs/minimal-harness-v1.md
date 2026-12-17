@@ -151,7 +151,7 @@ A single-tenant, self-hosted command-line harness in TypeScript.
 ### Setup and run with Docker
 
 - Docker is the only requirement on the machine of the operator. Node.js on the host is necessary only for development of the harness.
-- One Docker Compose file describes the full system: Postgres, OpenSandbox, Jaeger and the harness.
+- One Docker Compose file describes the full system: Postgres, OpenSandbox, Arize Phoenix and the harness.
 - The harness has a container image that the Compose file builds. The operator runs the CLI as a one-off container, for example `docker compose run --rm harness run "<prompt>"`.
 - The setup is three steps: copy the example environment file, set the model key, start the services.
 - The services have health checks, and the harness container waits for them.
@@ -226,10 +226,10 @@ A single-tenant, self-hosted command-line harness in TypeScript.
 - The conventions are pinned at `semantic-conventions-genai` v0.1.0. Names that the npm conventions package does not have are string constants in the telemetry module.
 - Metrics: the input-token and output-token histograms for model calls, and the duration histograms for model calls, tools and the run, with the names of that version.
 - The thread ID is the conversation ID attribute on all spans.
-- Content capture (prompts, command text, output, tool arguments) is off by default and on with the environment variable `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`, as the conventions require.
+- Compose selects `SPAN_ONLY` for the bundled receiver. Explicit endpoints default to `NO_CONTENT`. An explicit `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` takes precedence.
 - Export is OTLP to a configured endpoint. Export faults do not stop a run.
 - A resumed run has a span link to the trace of the interrupted run.
-- Docker Compose supplies Jaeger, and the harness container sends its telemetry there by default.
+- Docker Compose supplies Arize Phoenix as the default trace receiver. The harness starts independently of the receiver.
 
 ### Verified platform facts
 

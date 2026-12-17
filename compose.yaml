@@ -105,12 +105,21 @@ services:
     restart: "no"
     command: ["true"]
 
-  jaeger:
-    image: jaegertracing/jaeger:2.17.0
+  phoenix:
+    image: arizephoenix/phoenix:version-23.0.0
     ports:
-      - "127.0.0.1:26686:16686"
+      - "127.0.0.1:26006:6006"
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      PHOENIX_ENABLE_AUTH: "false"
+    volumes:
+      - phoenix-data:/mnt/data
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:13133/status || exit 1"]
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request;urllib.request.urlopen('http://127.0.0.1:6006/readyz')
       interval: 5s
       timeout: 3s
       retries: 20
@@ -126,20 +135,34 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       opensandbox: { condition: service_healthy }
-      jaeger: { condition: service_healthy }
       sandbox-images: { condition: service_completed_successfully }
       sandbox-image: { condition: service_completed_successfully }
     # An init process as PID 1 passes signals to the CLI and reaps child processes.
     init: true
+    # Apply local defaults after Compose resolves .env and any run -e overrides.
+    # An explicit endpoint must never inherit the local content opt-in.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -z "$${OTEL_EXPORTER_OTLP_ENDPOINT}$${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT}" ]; then
+          export OTEL_EXPORTER_OTLP_ENDPOINT=http://phoenix:6006
+          export OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT="$${OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT:-SPAN_ONLY}"
+        elif [ -z "$${OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT}$${OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT}" ]; then
+          export OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT=16384
+        fi
+        exec node src/cli.ts "$$@"
+      - harness
     environment:
       DATABASE_URL: postgres://harness:${POSTGRES_PASSWORD:?Run scripts/setup.sh to create .env}@postgres:5432/harness
       OPENSANDBOX_DOMAIN: opensandbox:8090
       OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:?Run scripts/setup.sh to create .env}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       HARNESS_CONFIG: ${HARNESS_CONFIG:-}
-      # Traces go to Jaeger by default. Jaeger takes traces only, so metrics are off until you
-      # point the endpoint at a collector and set OTEL_METRICS_EXPORTER=otlp in .env.
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT: ${OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT:-}
+      OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT: ${OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT:-}
       OTEL_METRICS_EXPORTER: ${OTEL_METRICS_EXPORTER:-none}
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
       OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT:-}
@@ -150,3 +173,4 @@ networks:
 volumes:
   postgres-data:
   opensandbox-state:
+  phoenix-data:

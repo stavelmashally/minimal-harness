@@ -78,7 +78,7 @@ describe("telemetry of eval and gateway tools", () => {
     });
     assert.equal(result.exitCode, 0, result.stderr);
 
-    const [run] = receiver.spans.filter(named("invoke_agent"));
+    const [run] = receiver.spans.filter(named("invoke_agent minimal-harness"));
     const evals = receiver.spans.filter(named("execute_tool eval"));
     assert.equal(new Set(receiver.spans.map((span) => span.traceId)).size, 1);
     assert.deepEqual(evals.map((span) => span.attributes["gen_ai.tool.call.id"]).sort(), [
@@ -147,7 +147,10 @@ describe("telemetry of eval and gateway tools", () => {
     test(`no credential and no tool server URL is in a span, with content capture ${capture ? "on" : "off"}`, async () => {
       const result = await runCli(["run", "use the tools"], {
         toolServers: toolServers(),
-        env: env(capture ? { OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: "SPAN_ONLY" } : {}),
+        env: env({
+          OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT: "16384",
+          OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT: capture ? "SPAN_ONLY" : "NO_CONTENT",
+        }),
         script: [
           {
             toolCalls: [
@@ -238,7 +241,7 @@ describe("telemetry of eval and gateway tools", () => {
     assert.equal(third.exitCode, 0, third.stderr);
 
     // The run spans of the killed runs never ended. Their ended spans are in the backend.
-    const roots = receiver.spans.filter(named("invoke_agent"));
+    const roots = receiver.spans.filter(named("invoke_agent minimal-harness"));
     assert.equal(roots.length, 1);
     const [firstChat] = receiver.spans.filter(
       (span) => span.name.startsWith("chat") && span.traceId !== roots[0]?.traceId,
