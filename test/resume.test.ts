@@ -21,6 +21,7 @@ import {
   destroyTrackedSandboxes,
   readSandboxFile,
   sandboxIdOf,
+  sandboxIsGone,
   serviceEnv,
 } from "./helpers/services.ts";
 import { runLockName } from "../src/thread/index.ts";
@@ -107,20 +108,6 @@ describe("resume after a crash during a model call (kill test 1)", () => {
     assert.deepEqual(scene.calls(), [0, 1, 1], "the final model call was made again");
   });
 
-  test("a crash during the first model call of a new thread can be resumed", async () => {
-    const scene = killScene();
-    const script: Script = [scene.heldStep({ text: "Hello." })];
-    const threadId = await crashDuringHeldCall(scene, script, 0);
-    scene.release();
-
-    const resumed = await runCli(["resume", threadId], { script, env: scene.env });
-
-    assert.equal(resumed.exitCode, 0, resumed.stderr);
-    assert.match(resumed.stdout, /^Hello\.$/m);
-    assert.match(resumed.stdout, /^state: completed$/m);
-    assert.deepEqual(scene.calls(), [0, 0]);
-  });
-
   test("the model-call limit covers the interrupted run and its continuation together", async () => {
     const scene = killScene();
     const script: Script = [
@@ -145,7 +132,7 @@ describe("resume after a crash during a model call (kill test 1)", () => {
     assert.match(resumed.stdout, /^state: stopped_at_limit$/m);
   });
 
-  test("a sandbox that was lost during the outage is replaced, and the model learns that the workspace is reset once per loss", async () => {
+  test("a sandbox that was lost during the outage is replaced, and the model learns once per loss that the workspace is reset and the background commands are gone", async () => {
     const scene = killScene();
     const script: Script = [
       execute(countEffect("counter.txt")),
@@ -164,7 +151,17 @@ describe("resume after a crash during a model call (kill test 1)", () => {
     assert.match(resumed.stdout, /^Told\.$/m);
     assert.notEqual(await sandboxIdOf(threadId), lost);
     assert.equal(await effectCount(threadId, "counter.txt"), 0, "the workspace is new");
-    assert.equal(noticesIn(await checkpointMessages(threadId)), 1);
+    const afterResume = await checkpointMessages(threadId);
+    assert.equal(noticesIn(afterResume), 1);
+    assert.ok(
+      afterResume.some(
+        (message) =>
+          message.type === "human" &&
+          message.text.includes(NOTICE) &&
+          message.text.includes("background commands"),
+      ),
+      "the notice says that the background commands are gone",
+    );
 
     const later = await runCli(["run", "--thread", threadId, "again"], { script, env: scene.env });
     assert.equal(later.exitCode, 0, later.stderr);
@@ -324,13 +321,16 @@ describe("resume on a thread with no interrupted run", () => {
     assert.equal(await sandboxIdOf(first.threadId), sandboxId);
   });
 
-  test("a second resume has nothing to resume", async () => {
+  test("a crash during the first model call of a new thread can be resumed, and a second resume has nothing to resume", async () => {
     const scene = killScene();
     const script: Script = [scene.heldStep({ text: "Hello." })];
     const threadId = await crashDuringHeldCall(scene, script, 0);
     scene.release();
     const first = await runCli(["resume", threadId], { script, env: scene.env });
     assert.equal(first.exitCode, 0, first.stderr);
+    assert.match(first.stdout, /^Hello\.$/m);
+    assert.match(first.stdout, /^state: completed$/m);
+    assert.deepEqual(scene.calls(), [0, 0]);
 
     const second = await runCli(["resume", threadId], { script, env: scene.env });
 
@@ -358,13 +358,6 @@ describe("resume on a thread with no interrupted run", () => {
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /Thread no-such-thread does not exist/);
   });
-
-  test("a resume with no thread is a usage error that names the command", async () => {
-    const result = await runCli(["resume"], { script: [{ text: "unused" }] });
-
-    assert.equal(result.exitCode, 2);
-    assert.match(result.stderr, /resume <thread>/);
-  });
 });
 
 describe("a thread with an interrupted run", () => {
@@ -390,16 +383,18 @@ describe("a thread with an interrupted run", () => {
     assert.match(resumed.stdout, /^Hello\.$/m);
   });
 
-  test("end is allowed, and the run cannot be resumed after it", async () => {
+  test("end is allowed, destroys the sandbox, and the run cannot be resumed after it", async () => {
     const scene = killScene();
     const script: Script = [scene.heldStep({ text: "Hello." })];
     const threadId = await crashDuringHeldCall(scene, script, 0);
+    const sandboxId = await sandboxIdOf(threadId);
 
     const ended = await runCli(["end", threadId], { script });
     const resumed = await runCli(["resume", threadId], { script, env: scene.env });
 
     assert.equal(ended.exitCode, 0, ended.stderr);
     assert.match(ended.stdout, /^state: ended$/m);
+    assert.ok(await sandboxIsGone(sandboxId));
     assert.equal(resumed.exitCode, 2);
     assert.match(resumed.stderr, new RegExp(`Thread ${threadId} has ended`));
   });

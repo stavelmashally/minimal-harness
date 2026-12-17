@@ -165,13 +165,16 @@ describe("end", () => {
     const { threadId, first } = await startThread();
     const sandboxId = await sandboxIdOf(threadId);
 
-    const ended = await runCli(["end", threadId], { script: noScript });
+    // No script, so the configuration is the default one, with the OpenRouter model and no key.
+    // The end command does not need the model key.
+    const ended = await runCli(["end", threadId], { env: { OPENROUTER_API_KEY: "" } });
     assert.equal(ended.exitCode, 0, ended.stderr);
     assert.match(ended.stdout, /^state: ended$/m);
     assert.equal(await sandboxIsGone(sandboxId), true);
 
     const again = await runCli(["end", threadId], { script: noScript });
     assert.equal(again.exitCode, 0, again.stderr);
+    assert.match(again.stdout, /^state: ended$/m);
 
     const rerun = await runCli(["run", "more", "--thread", threadId], {
       script: [...first, { text: "unreachable" }],
@@ -199,8 +202,16 @@ describe("end", () => {
 });
 
 describe("usage", () => {
-  test("end needs a thread and run needs a prompt", async () => {
+  test("a command without its thread or prompt is a usage error that shows the usage", async () => {
     assert.equal((await runCli(["end"])).exitCode, 2);
     assert.equal((await runCli(["run", "--thread", "x"])).exitCode, 2);
+
+    const noPrompt = await runCli(["run"]);
+    assert.equal(noPrompt.exitCode, 2);
+    assert.match(noPrompt.stderr, /Usage: run/);
+
+    const noThread = await runCli(["resume"], { script: [{ text: "unused" }] });
+    assert.equal(noThread.exitCode, 2);
+    assert.match(noThread.stderr, /resume <thread>/);
   });
 });

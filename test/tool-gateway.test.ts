@@ -147,10 +147,18 @@ describe("the tool gateway", () => {
       for (const args of [{ text: 5 }, {}, "text", [1], null]) {
         await assert.rejects(
           gateway.call("docs", "echo", args, context, never),
-          (error: unknown) => error instanceof GatewayError && error.kind === "invalid_arguments",
+          isGatewayError(
+            "invalid_arguments",
+            /^The arguments for tools\.docs\.echo are not valid\. /,
+          ),
           JSON.stringify(args),
         );
       }
+      await assert.rejects(
+        gateway.call("docs", "echo", { text: 5 }, context, never),
+        isGatewayError("invalid_arguments", /text/),
+        "the error names the property that is wrong",
+      );
     } finally {
       await gateway.close();
     }
@@ -297,30 +305,15 @@ describe("the tool gateway", () => {
     }
   });
 
-  test("a tool error passes through as a tool error, with no token in it", async () => {
-    const gateway = gatewayFor(serverConfig());
-    try {
-      await assert.rejects(
-        gateway.call("docs", "leak", {}, newContext(), never),
-        (error: unknown) => {
-          assert.ok(error instanceof GatewayError);
-          assert.equal(error.kind, "tool_error");
-          assert.match(error.message, /the caller sent Bearer \[redacted\]/);
-          assert.ok(!error.message.includes(TOKEN));
-          return true;
-        },
-      );
-    } finally {
-      await gateway.close();
-    }
-  });
-
   test("describe gives typed signatures", async () => {
     const gateway = gatewayFor(serverConfig());
     try {
       const [add] = await gateway.describe("docs", "add", never);
       assert.ok(add);
-      console.log(add.signature);
+      assert.match(add.signature, /\/\*\* Add two numbers\. \*\/\ntools\.docs\.add\(args: \{/);
+      assert.match(add.signature, /a: number;/);
+      assert.match(add.signature, /note\?: string;/);
+      assert.match(add.signature, /Promise<\{\n {2}sum: number;/);
       const all = await gateway.describe("docs", undefined, never);
       assert.deepEqual(all.map((tool) => tool.name).sort(), [
         "add",

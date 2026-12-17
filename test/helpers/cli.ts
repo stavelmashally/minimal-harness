@@ -27,8 +27,8 @@ export interface CliOptions {
   modelAttempts?: number;
   /** Raw text for the script file, to test a file that cannot be parsed. */
   scriptText?: string;
-  /** Seconds of the yield window. `null` leaves it out, so the default applies. */
-  yieldSeconds?: number | null;
+  /** Seconds of the yield window. The default is 2. */
+  yieldSeconds?: number;
   /** The sandbox lifetime in the configuration. The default is one hour. */
   lifetimeSeconds?: number;
   evalTimeoutSeconds?: number;
@@ -50,7 +50,7 @@ const RETRY_BACKOFF_MS = 10;
 
 function writeScriptedConfig(
   options: CliOptions & { script: Script },
-  yieldSeconds: number | null,
+  yieldSeconds: number,
   lifetimeSeconds: number,
   evalTimeoutSeconds: number,
 ): string {
@@ -62,7 +62,7 @@ function writeScriptedConfig(
     `import { defineConfig } from ${JSON.stringify(CONFIG_MODULE)};
 export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
-  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, ${yieldSeconds === null ? "" : `yieldSeconds: ${yieldSeconds}, `}requestTimeoutSeconds: 300 },
+  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, yieldSeconds: ${yieldSeconds}, requestTimeoutSeconds: 300 },
   limits: { maxModelCalls: ${options.maxModelCalls ?? 200}, modelAttempts: ${options.modelAttempts ?? 3}, retryBackoffMs: ${RETRY_BACKOFF_MS}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
   priceTable:${JSON.stringify(options.priceTable)},
   toolServers: ${JSON.stringify(options.toolServers ?? [])},
@@ -81,7 +81,7 @@ export function startCli(args: string[], options: CliOptions = {}): RunningCli {
   if (options.script) {
     env.HARNESS_CONFIG = writeScriptedConfig(
       { ...options, script: options.script },
-      options.yieldSeconds === undefined ? 2 : options.yieldSeconds,
+      options.yieldSeconds ?? 2,
       options.lifetimeSeconds ?? 3600,
       options.evalTimeoutSeconds ?? 60,
     );

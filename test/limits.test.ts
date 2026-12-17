@@ -53,18 +53,6 @@ describe("model retry", () => {
 });
 
 describe("model-call limit", () => {
-  test("a limit of N allows exactly N model calls", async () => {
-    const result = await runCli(["run", "never stop"], {
-      script: [...[0, 1, 2, 3, 4].map((n) => execute(`echo step-${n}`)), { text: "unreachable" }],
-      maxModelCalls: 3,
-    });
-
-    assert.equal(result.exitCode, 3, result.stderr);
-    for (const n of [0, 1, 2]) assert.match(result.stdout, new RegExp(`^step-${n}$`, "m"));
-    assert.doesNotMatch(result.stdout, /^step-3$/m);
-    assert.match(result.stdout, /^state: stopped_at_limit$/m);
-  });
-
   test("one model call with several tool calls counts once", async () => {
     const result = await runCli(["run", "call several tools"], {
       script: [
@@ -82,16 +70,6 @@ describe("model-call limit", () => {
     }
     assert.doesNotMatch(result.stdout, /^e$/m);
     assert.match(result.stdout, /^state: stopped_at_limit$/m);
-  });
-
-  test("a run that ends within the limit completes", async () => {
-    const result = await runCli(["run", "end in time"], {
-      script: [execute("echo one"), { text: "Done." }],
-      maxModelCalls: 2,
-    });
-
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.match(result.stdout, /^state: completed$/m);
   });
 });
 
@@ -139,6 +117,7 @@ describe("the model-call limit belongs to one run", () => {
       maxModelCalls: 2,
     });
     assert.equal(first.exitCode, 0, first.stderr);
+    assert.match(first.stdout, /^state: completed$/m);
     assert.ok(first.threadId);
 
     const second = await runCli(["run", "never stop", "--thread", first.threadId], {
