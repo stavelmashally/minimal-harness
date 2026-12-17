@@ -5,11 +5,15 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
-import { CallRecords } from "../src/call-records.ts";
+import { CallRecords } from "../src/tool-gateway/call-records.ts";
 import type { ToolServerConfig } from "../src/config.ts";
-import { createToolGateway, MAX_RESPONSE_BYTES } from "../src/mcp-tool-gateway.ts";
-import { GatewayError, type CallContext, type ToolGateway } from "../src/tool-gateway.ts";
-import { setupSchema } from "../src/threads.ts";
+import { createToolGateway, MAX_RESPONSE_BYTES } from "../src/tool-gateway/mcp-tool-gateway.ts";
+import {
+  GatewayError,
+  type CallContext,
+  type ToolGateway,
+} from "../src/tool-gateway/tool-gateway.ts";
+import { setupSchema } from "../src/thread/threads.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";
 import { startRawToolServer, type RawToolServer } from "./helpers/raw-tool-server.ts";
 import { serviceEnv } from "./helpers/services.ts";

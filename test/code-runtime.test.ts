@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { CodeRuntime, type BindingTree } from "../src/code-runtime.ts";
+import { CodeRuntime, type BindingTree } from "../src/code-runtime/code-runtime.ts";
 
 /** No real binding exists yet, so these trees stand in for `tools` and `sandbox`. */
 const aborted: AbortSignal[] = [];

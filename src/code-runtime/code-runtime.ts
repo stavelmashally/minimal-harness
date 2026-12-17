@@ -9,7 +9,7 @@ import type {
   WireResult,
   WorkerInit,
 } from "./code-runtime-protocol.ts";
-import { capturedResult } from "./trajectory/observation.ts";
+import { capturedResult } from "../trajectory/observation.ts";
 import { renderEvalResult, type EvalResult } from "./eval-output.ts";
 
 /** Where a host call comes from. A host function may keep it, for example in a record. */

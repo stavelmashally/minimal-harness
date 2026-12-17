@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
-import { setupSchema } from "../src/threads.ts";
+import { setupSchema } from "../src/thread/threads.ts";
 import { runCli } from "./helpers/cli.ts";
 import { createFreshDatabase, destroyTrackedSandboxes, withCleanup } from "./helpers/services.ts";
 import { exported } from "./helpers/trajectory.ts";

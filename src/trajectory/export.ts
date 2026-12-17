@@ -1,12 +1,12 @@
 import { atif } from "./atif.ts";
 import { snapshot } from "./workspace.ts";
-import { connectSandbox } from "../sandbox.ts";
-import { ThreadStore } from "../threads.ts";
+import { connectSandbox } from "../sandbox/sandbox.ts";
+import { ThreadStore } from "../thread/threads.ts";
 import { mkdir, mkdtemp, readdir, rename, writeFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import pg from "pg";
 import type { Config } from "../config.ts";
-import { busyError, RunLock } from "../run-state.ts";
+import { busyError, RunLock } from "../thread/run-state.ts";
 import { UsageError, type ThreadId } from "../types.ts";
 import { sortedJson } from "./content.ts";
 import { readEvents } from "./store.ts";

@@ -23,8 +23,8 @@ import {
   sandboxIdOf,
   serviceEnv,
 } from "./helpers/services.ts";
-import { runLockName } from "../src/run-state.ts";
-import type { Script } from "../src/scripted-model.ts";
+import { runLockName } from "../src/thread/run-state.ts";
+import type { Script } from "../src/agent/scripted-model.ts";
 import type { ThreadId } from "../src/types.ts";
 
 afterEach(destroyTrackedSandboxes);
