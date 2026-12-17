@@ -16,14 +16,8 @@ function compile(schema: unknown): Check | undefined {
       const result = standard.validate(value);
       if (result instanceof Promise) return { kind: "uncheckable" };
       if (result.issues === undefined) return { kind: "valid" };
-      const problem = result.issues
-        .map((issue) => {
-          const path = (issue.path ?? [])
-            .map((part) => String(typeof part === "object" ? part.key : part))
-            .join(".");
-          return path === "" ? issue.message : `${path}: ${issue.message}`;
-        })
-        .join("; ");
+      // The MCP adapter gives one issue with no path. Its message names the place.
+      const problem = result.issues.map((issue) => issue.message).join("; ");
       return { kind: "invalid", problem };
     };
   } catch {
