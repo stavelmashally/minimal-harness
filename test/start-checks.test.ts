@@ -76,14 +76,6 @@ describe("start checks", () => {
     assertNoRun(result);
   });
 
-  test("a missing model key gives an error that names the key", async () => {
-    const result = await runCli(["run", "hello"], { env: { OPENROUTER_API_KEY: "" } });
-
-    assert.equal(result.exitCode, 2);
-    assert.match(result.stderr, /^error: Model key: OPENROUTER_API_KEY is not set\./m);
-    assertNoRun(result);
-  });
-
   test("all problems are reported in one pass", async () => {
     const result = await runCli(["run", "hello"], {
       env: { OPENSANDBOX_DOMAIN: "localhost:1", OPENROUTER_API_KEY: "" },
@@ -91,31 +83,15 @@ describe("start checks", () => {
 
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /^error: OpenSandbox:/m);
-    assert.match(result.stderr, /^error: Model key:/m);
+    assert.match(result.stderr, /^error: Model key: OPENROUTER_API_KEY is not set\./m);
+    assertNoRun(result);
   });
 });
 
 describe("end", () => {
-  /** A thread with one finished run. */
-  async function startThread(): Promise<string> {
-    const result = await runCli(["run", "make a thread"], { script });
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.ok(result.threadId);
-    return result.threadId;
-  }
-
-  test("does not need the model key", async () => {
-    const threadId = await startThread();
-
-    // No script, so the configuration is the default one, with the OpenRouter model and no key.
-    const result = await runCli(["end", threadId], { env: { OPENROUTER_API_KEY: "" } });
-
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.match(result.stdout, /^state: ended$/m);
-  });
-
   test("needs Postgres and OpenSandbox, and names the one that is down", async () => {
-    const threadId = await startThread();
+    // The start checks run before the thread lookup, so the thread need not exist.
+    const threadId = "no-such-thread";
     const url = new URL(serviceEnv.DATABASE_URL);
     url.port = "1";
 

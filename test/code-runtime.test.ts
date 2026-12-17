@@ -243,7 +243,11 @@ describe("host calls", () => {
       assert.equal(over.kind, "returned");
       const [done, message] = (over as { value: [number, string] }).value;
       assert.equal(done, 1000);
-      assert.match(message, /1000/);
+      assert.match(
+        message,
+        /One eval call can make at most 1000 calls to tools and the other bindings, so probe\.count was not called\./,
+      );
+      assert.doesNotMatch(message, /PTC|host_call/, "the error names no internals");
       assert.deepEqual(
         await counted(5),
         { kind: "returned", value: 5 },

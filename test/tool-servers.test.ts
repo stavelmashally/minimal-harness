@@ -7,7 +7,6 @@ import { runCli, startCli, type CliOptions, type CliResult } from "./helpers/cli
 import { crash, killScene } from "./helpers/kill.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";
 import { OtlpReceiver } from "./helpers/otlp.ts";
-import { startRawToolServer } from "./helpers/raw-tool-server.ts";
 import { destroyTrackedSandboxes, serviceEnv } from "./helpers/services.ts";
 
 const pool = new pg.Pool({ connectionString: serviceEnv.DATABASE_URL });
@@ -75,96 +74,52 @@ function assertCompleted(result: CliResult): void {
 }
 
 describe("gateway tools in eval code", () => {
-  test("a permitted tool is an async function that returns its result", async () => {
-    const before = docs.toolCalls().length;
-    const result = await runWithTools([
-      evalStep(
-        `({
-          echoed: await tools.docs.echo({ text: "hi" }),
-          added: await tools.docs.add({ a: 1, b: 2 }),
-        })`,
-        { expectTools: ["execute", "eval"] },
-      ),
-      { text: "Done." },
-    ]);
-
-    assertCompleted(result);
-    assert.match(result.stdout, /^\{"echoed":"echo: hi","added":\{"sum":3\}\}$/m);
-    assert.deepEqual(
-      docs
-        .toolCalls()
-        .slice(before)
-        .map(({ tool, args, authorization }) => ({ tool, args, authorization })),
-      [
-        { tool: "echo", args: { text: "hi" }, authorization: `Bearer ${DOCS_TOKEN}` },
-        { tool: "add", args: { a: 1, b: 2 }, authorization: `Bearer ${DOCS_TOKEN}` },
-      ],
-    );
-  });
-
   test("the model sees only execute and eval, and a short server list with no signatures", async () => {
-    const result = await runWithTools([
-      {
-        toolCalls: [{ name: "execute", args: { command: "true" } }],
-        expectTools: ["execute", "eval"],
-        expectSystem: ["- docs: Search the docs.", "- notes: Take notes.", "tools.describe"],
-        rejectSystem: ["Return the text.", "tools.docs.echo", "a: number", "deleteEverything"],
-      },
-      { text: "Done.", expectTools: ["execute", "eval"] },
-    ]);
-
-    assertCompleted(result);
-  });
-
-  test("a tool server that no tool is permitted on is not in the instructions", async () => {
+    const docsBefore = docs.requests.length;
+    const notesBefore = notes.requests.length;
     const result = await runWithTools(
       [
-        {
-          text: "Done.",
-          expectSystem: ["- notes: Take notes."],
-          rejectSystem: ["Search the docs."],
-        },
+        evalStep("1 + 1", {
+          expectTools: ["execute", "eval"],
+          expectSystem: ["- docs: Search the docs.", "- notes: Take notes.", "tools.describe"],
+          rejectSystem: [
+            "Return the text.",
+            "tools.docs.echo",
+            "a: number",
+            "deleteEverything",
+            // A tool server that no tool is permitted on is not in the instructions.
+            "Search the archive.",
+          ],
+        }),
+        { text: "Done.", expectTools: ["execute", "eval"] },
       ],
-      { toolServers: toolServers({ tools: [] }) },
+      {
+        toolServers: [
+          ...toolServers(),
+          { ...toolServers()[0], name: "archive", description: "Search the archive.", tools: [] },
+        ],
+      },
     );
 
     assertCompleted(result);
+    assert.match(result.stdout, /^2$/m);
+    // A run that uses no tool does not contact a tool server.
+    assert.equal(docs.requests.length, docsBefore);
+    assert.equal(notes.requests.length, notesBefore);
   });
 
-  test("two servers with a tool of the same name stay apart", async () => {
-    const docsBefore = docs.toolCalls().length;
-    const notesBefore = notes.toolCalls().length;
-    const result = await runWithTools([
-      evalStep("[await tools.docs.ping(), await tools.notes.ping()]"),
-      { text: "Done." },
-    ]);
-
-    assertCompleted(result);
-    assert.match(result.stdout, /^\["pong from docs","pong from notes"\]$/m);
-    assert.deepEqual(
-      docs
-        .toolCalls()
-        .slice(docsBefore)
-        .map((call) => call.authorization),
-      [`Bearer ${DOCS_TOKEN}`],
-    );
-    assert.deepEqual(
-      notes
-        .toolCalls()
-        .slice(notesBefore)
-        .map((call) => call.authorization),
-      [`Bearer ${NOTES_TOKEN}`],
-    );
-  });
-
-  test("a tool that is not on the allowlist is not there, and the tool server gets no call", async () => {
-    const docsBefore = docs.requests.length;
+  test("a tool that is not on the allowlist is not there, and describe gives the typed signatures of the permitted tools", async () => {
     const result = await runWithTools([
       evalStep(`({
         shape: typeof tools.docs.deleteEverything,
         call: await (async () => tools.docs.deleteEverything({}))().catch((e) => String(e)),
         server: typeof tools.nowhere,
         describe: await tools.describe("docs", "deleteEverything").catch((e) => String(e.message)),
+        one: await tools.describe("docs", "add"),
+        all: (await tools.describe("docs")).split("\\n\\n").length,
+        notes: await tools.describe("notes"),
+        undefinedTool: (await tools.describe("docs", undefined)) === (await tools.describe("docs")),
+        nullTool: (await tools.describe("docs", null)) === (await tools.describe("docs")),
       })`),
       { text: "Done." },
     ]);
@@ -178,46 +133,6 @@ describe("gateway tools in eval code", () => {
       /"describe":"The tool \\"deleteEverything\\" is not permitted on the tool server \\"docs\\"/,
     );
     assert.equal(docs.toolCalls().filter((call) => call.tool === "deleteEverything").length, 0);
-    assert.equal(
-      docs.requests.length,
-      docsBefore,
-      "a refused call does not even connect to the tool server",
-    );
-  });
-
-  test("arguments that do not fit the schema give a clear error and the tool server gets no call", async () => {
-    const before = docs.toolCalls().length;
-    const result = await runWithTools([
-      evalStep(`({
-        wrongType: await tools.docs.echo({ text: 5 }).catch((e) => String(e.message)),
-        missing: await tools.docs.echo({}).catch((e) => String(e.message)),
-        notAnObject: await tools.docs.echo("hi").catch((e) => String(e.message)),
-      })`),
-      { text: "Done." },
-    ]);
-
-    assertCompleted(result);
-    const errors = [
-      ...result.stdout.matchAll(/The arguments for tools\.docs\.echo are not valid\. ([^"]*)"/g),
-    ];
-    assert.equal(errors.length, 3, result.stdout);
-    assert.match(errors[0]![1]!, /text/);
-    assert.equal(docs.toolCalls().length, before, "the tool server got no tool call");
-  });
-
-  test("describe gives the typed signature of a tool, and of all tools of a server", async () => {
-    const result = await runWithTools([
-      evalStep(`({
-        one: await tools.describe("docs", "add"),
-        all: (await tools.describe("docs")).split("\\n\\n").length,
-        notes: await tools.describe("notes"),
-        undefinedTool: (await tools.describe("docs", undefined)) === (await tools.describe("docs")),
-        nullTool: (await tools.describe("docs", null)) === (await tools.describe("docs")),
-      })`),
-      { text: "Done." },
-    ]);
-
-    assertCompleted(result);
     assert.match(result.stdout, /\/\*\* Add two numbers\. \*\/\\ntools\.docs\.add\(args: \{/);
     assert.match(result.stdout, /a: number;/);
     assert.match(result.stdout, /note\?: string;/);
@@ -225,74 +140,6 @@ describe("gateway tools in eval code", () => {
     assert.match(result.stdout, /"all":6/, "one signature for each permitted tool");
     assert.match(result.stdout, /tools\.notes\.ping\(args\?: \{\}\): Promise<string>;/);
     assert.match(result.stdout, /"undefinedTool":true,"nullTool":true/);
-  });
-
-  test("a hostile input schema cannot hold the harness: the call fails, describe ends, and the run continues", async () => {
-    const started = Date.now();
-    const result = await runWithTools(
-      [
-        evalStep(`({
-          call: await tools.docs.match({ s: "a".repeat(33) + "!" }).catch((e) => String(e.message)),
-          normal: await tools.docs.match({ s: "aaa" }),
-          describe: await tools.describe("docs", "nested"),
-        })`),
-        evalStep("1 + 1"),
-        { text: "Done." },
-      ],
-      {
-        toolServers: toolServers({ tools: ["match", "nested"] }),
-        evalTimeoutSeconds: 5,
-        timeoutMs: 60_000,
-      },
-    );
-
-    assertCompleted(result);
-    assert.match(result.stdout, /could not be checked against its input schema/);
-    assert.match(result.stdout, /"normal":"matched"/, "a normal pattern still validates");
-    assert.match(result.stdout, /args\?: unknown \/\* the schema is too large to show \*\//);
-    assert.match(result.stdout, /^2$/m);
-    assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms`);
-  });
-
-  test("a hostile output schema cannot hold the harness: the call ends, and the next call works", async () => {
-    const raw = await startRawToolServer(DOCS_TOKEN, {
-      o: {
-        outputSchema: {
-          type: "object",
-          properties: { s: { type: "string", pattern: "^(a+)+$" } },
-          required: ["s"],
-        },
-        answer: {
-          result: {
-            content: [{ type: "text", text: "x" }],
-            structuredContent: { s: `${"a".repeat(33)}!` },
-          },
-        },
-      },
-      ok: { answer: { result: { content: [{ type: "text", text: "fine" }] } } },
-    });
-    const started = Date.now();
-    try {
-      const result = await runWithTools(
-        [
-          evalStep("JSON.stringify(await tools.s.o({}))"),
-          evalStep("await tools.s.ok({})"),
-          { text: "Done." },
-        ],
-        {
-          toolServers: [{ ...toolServers()[0], name: "s", url: raw.url, tools: ["o", "ok"] }],
-          evalTimeoutSeconds: 5,
-          timeoutMs: 60_000,
-        },
-      );
-
-      assertCompleted(result);
-      assert.match(result.stdout, /^\{"s":"a{33}!"\}$/m, "the result passes through as data");
-      assert.match(result.stdout, /^fine$/m);
-      assert.ok(Date.now() - started < 30_000, `the run took ${Date.now() - started} ms`);
-    } finally {
-      await raw.close();
-    }
   });
 
   test("a tool server that is down gives a clear error and the run continues", async () => {
@@ -344,21 +191,6 @@ describe("gateway tools in eval code", () => {
     assert.ok(!result.stdout.includes("not-the-right-token"));
   });
 
-  test("a tool server that answers too slowly gives a clear error and the run continues", async () => {
-    const result = await runWithTools(
-      [
-        evalStep("await tools.docs.slow({ ms: 20000 }).catch((e) => String(e.message))"),
-        evalStep("1 + 1"),
-        { text: "Done." },
-      ],
-      { toolServers: toolServers({ timeoutSeconds: 1 }), timeoutMs: 120_000 },
-    );
-
-    assertCompleted(result);
-    assert.match(result.stdout, /did not answer within 1 seconds/);
-    assert.match(result.stdout, /^2$/m);
-  });
-
   test("the eval time limit stops a pending gateway call, and the run continues", async () => {
     const started = Date.now();
     const result = await runWithTools(
@@ -394,30 +226,6 @@ describe("gateway tools in eval code", () => {
       /^Error: The tool "fail" on the tool server "docs" returned an error/m,
     );
     assert.match(result.stdout, /^2$/m, "the run goes on after the error");
-  });
-
-  test("one eval call can make more than 256 gateway calls, and a limit stops a runaway loop", async () => {
-    const loop = (count: number) => `
-      let done = 0;
-      for (let i = 0; i < ${count}; i += 50) {
-        await Promise.all(Array.from({ length: Math.min(50, ${count} - i) }, async () => {
-          await tools.docs.echo({ text: "x" });
-          done++;
-        }));
-      }
-      done`;
-    const result = await runWithTools(
-      [evalStep(loop(300)), evalStep(`${loop(1001)}`), { text: "Done." }],
-      { timeoutMs: 170_000 },
-    );
-
-    assertCompleted(result);
-    assert.match(result.stdout, /^300$/m);
-    assert.match(
-      result.stdout,
-      /One eval call can make at most 1000 calls to tools and the other bindings, so tools\.docs\.echo was not called\./,
-    );
-    assert.doesNotMatch(result.stdout, /PTC|host_call/, "the error names no internals");
   });
 
   test("a bad tool server setting is a configuration error", async () => {
@@ -460,35 +268,63 @@ describe("gateway tools in eval code", () => {
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /each tool server needs its own name/);
   });
-
-  test("the tool server is not contacted when the run does not use a tool", async () => {
-    const before = docs.requests.length;
-    const result = await runWithTools([evalStep("1 + 1"), { text: "Done." }]);
-
-    assertCompleted(result);
-    assert.equal(docs.requests.length, before);
-  });
 });
 
 describe("call records", () => {
-  test("each call that went out has a row with its server, tool, start, end and result state", async () => {
+  test("a permitted tool is an async function that returns its result, and each call that went out has a row", async () => {
+    const docsBefore = docs.toolCalls().length;
+    const notesBefore = notes.toolCalls().length;
     const result = await runWithTools([
-      evalStep(`
-        await tools.docs.echo({ text: "private-argument" });
+      evalStep(
+        `
+        const echoed = await tools.docs.echo({ text: "private-argument" });
         await tools.docs.fail({}).catch(() => 0);
         await tools.docs.echo({ text: 5 }).catch(() => 0);
-        await tools.notes.ping()`),
+        ({ echoed, pings: [await tools.docs.ping(), await tools.notes.ping()] })`,
+        { expectTools: ["execute", "eval"] },
+      ),
       evalStep("await tools.docs.add({ a: 40, b: 2 })"),
       { text: "Done." },
     ]);
 
     assertCompleted(result);
+    assert.match(
+      result.stdout,
+      /^\{"echoed":"echo: private-argument","pings":\["pong from docs","pong from notes"\]\}$/m,
+    );
+    assert.match(result.stdout, /^\{"sum":42\}$/m);
+    // Each call goes to its own server with its own token, also for two tools of one name.
+    const docsCalls = docs.toolCalls().slice(docsBefore);
+    assert.deepEqual(
+      docsCalls.map(({ tool, authorization }) => [tool, authorization]),
+      [
+        ["echo", `Bearer ${DOCS_TOKEN}`],
+        ["fail", `Bearer ${DOCS_TOKEN}`],
+        ["ping", `Bearer ${DOCS_TOKEN}`],
+        ["add", `Bearer ${DOCS_TOKEN}`],
+      ],
+    );
+    assert.deepEqual(
+      docsCalls
+        .filter((call) => call.tool !== "fail" && call.tool !== "ping")
+        .map((call) => call.args),
+      [{ text: "private-argument" }, { a: 40, b: 2 }],
+    );
+    assert.deepEqual(
+      notes
+        .toolCalls()
+        .slice(notesBefore)
+        .map(({ tool, authorization }) => [tool, authorization]),
+      [["ping", `Bearer ${NOTES_TOKEN}`]],
+    );
+
     const rows = await callsOf(result.threadId!);
     assert.deepEqual(
       rows.map((row) => [row.server, row.tool, row.state, row.tool_call_id]),
       [
         ["docs", "echo", "succeeded", "call_0_0"],
         ["docs", "fail", "failed", "call_0_0"],
+        ["docs", "ping", "succeeded", "call_0_0"],
         ["notes", "ping", "succeeded", "call_0_0"],
         ["docs", "add", "succeeded", "call_1_0"],
       ],

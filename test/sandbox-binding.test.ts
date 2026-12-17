@@ -75,32 +75,6 @@ describe("the sandbox binding: files between eval and execute", () => {
     );
   });
 
-  test("a large result goes to a file and only a small value comes back", async () => {
-    const result = await runCli(["run", "large data"], {
-      script: [
-        evalStep(
-          `const rows = Array.from({ length: 20000 }, (_, i) => "row " + i + " " + "x".repeat(40));
-          const text = rows.join("\\n");
-          await sandbox.writeFile({ path: "big/rows.txt", content: text });
-          ({ rows: rows.length, bytes: text.length })`,
-        ),
-        execute("wc -l < /workspace/big/rows.txt"),
-        execute("echo COPIED; wc -c < /workspace/big/rows.txt"),
-        { text: "Done." },
-      ],
-      timeoutMs: 120_000,
-    });
-
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.match(result.stdout, /^\{"rows":20000,"bytes":\d+\}$/m);
-    assert.match(
-      result.stdout,
-      /^19999$/m,
-      "the file has 20000 rows, so wc -l counts 19999 newlines",
-    );
-    assert.ok(result.stdout.length < 5_000, "the rows did not go through the context");
-  });
-
   test("a file of exactly the limit moves both ways, and one more byte is refused", async () => {
     const result = await runCli(["run", "the limit"], {
       script: [

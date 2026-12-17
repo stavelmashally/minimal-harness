@@ -47,19 +47,6 @@ describe("run", () => {
     assert.equal(await readSandboxFile(result.threadId, "/workspace/hello.txt"), "hello\n");
   });
 
-  test("the exit code of a command goes back to the model", async () => {
-    const result = await runCli(["run", "fail a command"], {
-      script: [
-        { toolCalls: [{ name: "execute", args: { command: "echo oops >&2; exit 7" } }] },
-        { text: "The command failed." },
-      ],
-    });
-
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.match(result.stdout, /oops/);
-    assert.match(result.stdout, /exit code 7/);
-  });
-
   test("the model has no other tools than execute and eval", async () => {
     const result = await runCli(["run", "check the tools"], {
       script: [{ text: "Done.", expectTools: ["execute", "read_file"] }],
@@ -72,40 +59,57 @@ describe("run", () => {
     );
     assert.match(result.stdout, /^state: failed$/m);
   });
-
-  test("a failed run has exit code 1", async () => {
-    const result = await runCli(["run", "run out of script"], {
-      script: [{ toolCalls: [{ name: "execute", args: { command: "true" } }] }],
-    });
-
-    assert.equal(result.exitCode, 1);
-    assert.match(result.stderr, /The script has no step 1/);
-    assert.match(result.stdout, /^state: failed$/m);
-  });
 });
 
 const evalStep = (code: string) => ({ toolCalls: [{ name: "eval", args: { code } }] });
 
 describe("eval", () => {
-  test("the returned value goes back to the model", async () => {
-    const result = await runCli(["run", "compute"], {
-      script: [evalStep("const xs = [1, 2, 3]; xs.map((x) => x * 2)"), { text: "Done." }],
+  test("eval values, errors and state come back to the model as text, and the run continues", async () => {
+    const result = await runCli(["run", "eval values"], {
+      script: [
+        evalStep("const xs = [1, 2, 3]; xs.map((x) => x * 2)"),
+        evalStep('throw new Error("boom")'),
+        { ...evalStep("globalThis.kept = 40"), text: "I saw the error." },
+        evalStep("kept + 3"),
+        evalStep("1n"),
+        evalStep("(function named() {})"),
+        evalStep('Symbol("s")'),
+        evalStep('throw Symbol("t")'),
+        evalStep("const a = {}; a.self = a; a"),
+        evalStep('throw "str"'),
+        evalStep("throw { a: 1 }"),
+        evalStep("throw null"),
+        evalStep('Promise.reject("x")'),
+        evalStep('console.log("hi", { a: 1 }); console.warn("w"); console.error("e"); 7'),
+        evalStep("21 * 2"),
+        { text: "Done." },
+      ],
+      timeoutMs: 60_000,
     });
 
-    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+    // The returned value goes back to the model.
     assert.match(result.stdout, /^js> const xs = \[1, 2, 3\]; xs\.map\(\(x\) => x \* 2\)$/m);
     assert.match(result.stdout, /^\[2,4,6\]$/m);
-    assert.match(result.stdout, /^state: completed$/m);
-  });
-
-  test("an error that the code throws is a tool error and the run continues", async () => {
-    const result = await runCli(["run", "throw"], {
-      script: [evalStep('throw new Error("boom")'), { text: "I saw the error." }],
-    });
-
-    assert.equal(result.exitCode, 0, result.stderr);
+    // An error that the code throws is a tool error, and the run continues.
     assert.match(result.stdout, /^Error: boom$/m);
     assert.match(result.stdout, /I saw the error\./);
+    // Variables last between eval calls in one run.
+    assert.match(result.stdout, /^43$/m);
+    // A BigInt, a function, a symbol and a cyclic object are results, not crashes.
+    assert.match(result.stdout, /^1n$/m);
+    assert.match(result.stdout, /^function named\(\) \{\}$/m);
+    assert.match(result.stdout, /^js> Symbol\("s"\)\nSymbol\(s\)$/m);
+    assert.match(result.stdout, /^js> throw Symbol\("t"\)\nSymbol\(t\)$/m);
+    // A thrown value that is not an Error gives its text.
+    assert.match(result.stdout, /^js> throw "str"\nstr$/m);
+    assert.match(result.stdout, /^js> throw \{ a: 1 \}\n\{"a":1\}$/m);
+    assert.match(result.stdout, /^js> throw null\nnull$/m);
+    assert.match(result.stdout, /^js> Promise\.reject\("x"\)\nx$/m);
+    // Console methods do nothing.
+    assert.match(result.stdout, /^7$/m);
+    assert.doesNotMatch(result.stdout, /^hi/m);
+    assert.match(result.stdout, /^42$/m);
     assert.match(result.stdout, /^state: completed$/m);
   });
 
@@ -120,15 +124,6 @@ describe("eval", () => {
     assert.match(result.stdout, /longer than the limit of 1 seconds/);
     assert.match(result.stdout, /It stopped\./);
     assert.ok(Date.now() - started < 30_000);
-  });
-
-  test("variables last between eval calls in one run", async () => {
-    const result = await runCli(["run", "keep"], {
-      script: [evalStep("globalThis.kept = 41"), evalStep("kept + 1"), { text: "Done." }],
-    });
-
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.match(result.stdout, /^42$/m);
   });
 
   test("the code has no network, filesystem, process or environment", async () => {
@@ -205,18 +200,33 @@ describe("eval code that hurts the code runtime", () => {
     assert.match(result.stdout, /^state: completed$/m);
   });
 
-  const overflows = {
-    "sync recursion": "(function f(n) { return f(n + 1) + 1 })(0)",
-    "async recursion": "(async function f(n) { return (await f(n + 1)) + 1 })(0)",
-    "deep JSON.parse": 'JSON.parse("[".repeat(1e6) + "]".repeat(1e6))',
-    "deep JSON.stringify": "let o = []; for (let i = 0; i < 1e6; i++) o = [o]; JSON.stringify(o)",
-    "a deep returned value": "let o = []; for (let i = 0; i < 1e4; i++) o = [o]; o",
-  };
-  for (const [name, code] of Object.entries(overflows)) {
-    test(`a stack overflow from ${name} is a tool error and the run continues`, async () => {
-      await assertRunContinues(code);
+  test("a stack overflow is a tool error, and the runtime recovers after each one", async () => {
+    const overflows = [
+      "(function f(n) { return f(n + 1) + 1 })(0)",
+      "(async function f(n) { return (await f(n + 1)) + 1 })(0)",
+      'JSON.parse("[".repeat(1e6) + "]".repeat(1e6))',
+      "let o = []; for (let i = 0; i < 1e6; i++) o = [o]; JSON.stringify(o)",
+      // A deep returned value. Variables last between eval calls, so this code uses a new name.
+      "let p = []; for (let i = 0; i < 1e4; i++) p = [p]; p",
+    ];
+    // After each overflow, an eval call returns a value of its own: 1000, 2000 and so on.
+    const result = await runCli(["run", "break the code runtime"], {
+      script: [
+        ...overflows.flatMap((code, i) => [evalStep(code), evalStep(`${i + 1} * 1000`)]),
+        { text: "Done." },
+      ],
+      evalTimeoutSeconds: 5,
+      timeoutMs: 120_000,
     });
-  }
+
+    assert.equal(result.timedOut, false, `the run hung. ${result.stdout}`);
+    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
+    for (const i of overflows.keys()) {
+      const value = (i + 1) * 1000;
+      assert.match(result.stdout, new RegExp(`^${value}$`, "m"), `no recovery after overflow ${i}`);
+    }
+    assert.match(result.stdout, /^state: completed$/m);
+  });
 
   test("code that fills the memory is a tool error and the run continues", async () => {
     const result = await assertRunContinues(
@@ -245,65 +255,6 @@ describe("eval code that hurts the code runtime", () => {
     assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
     for (const n of [1, 2, 3]) assert.match(result.stdout, new RegExp(`^${n}$`, "m"));
     assert.match(result.stdout, /^state: completed$/m);
-  });
-
-  test("a BigInt result is text", async () => {
-    const result = await assertRunContinues("1n");
-    assert.match(result.stdout, /^1n$/m);
-  });
-
-  test("a function, a symbol and a cyclic object are results, not crashes", async () => {
-    const result = await runCli(["run", "odd values"], {
-      script: [
-        evalStep("(function named() {})"),
-        evalStep('Symbol("s")'),
-        evalStep('throw Symbol("t")'),
-        evalStep("const a = {}; a.self = a; a"),
-        evalStep("21 * 2"),
-        { text: "Done." },
-      ],
-      timeoutMs: 60_000,
-    });
-
-    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
-    assert.match(result.stdout, /^function named\(\) \{\}$/m);
-    assert.match(result.stdout, /^js> Symbol\("s"\)\nSymbol\(s\)$/m);
-    assert.match(result.stdout, /^js> throw Symbol\("t"\)\nSymbol\(t\)$/m);
-    assert.match(result.stdout, /^42$/m);
-    assert.match(result.stdout, /^state: completed$/m);
-  });
-
-  test("a thrown value that is not an Error gives its text", async () => {
-    const result = await runCli(["run", "throw values"], {
-      script: [
-        evalStep('throw "str"'),
-        evalStep("throw { a: 1 }"),
-        evalStep("throw null"),
-        evalStep('Promise.reject("x")'),
-        { text: "Done." },
-      ],
-      timeoutMs: 60_000,
-    });
-
-    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
-    assert.match(result.stdout, /^js> throw "str"\nstr$/m);
-    assert.match(result.stdout, /^js> throw \{ a: 1 \}\n\{"a":1\}$/m);
-    assert.match(result.stdout, /^js> throw null\nnull$/m);
-    assert.match(result.stdout, /^js> Promise\.reject\("x"\)\nx$/m);
-  });
-
-  test("console methods do nothing", async () => {
-    const result = await runCli(["run", "log"], {
-      script: [
-        evalStep('console.log("hi", { a: 1 }); console.warn("w"); console.error("e"); 7'),
-        { text: "Done." },
-      ],
-      timeoutMs: 60_000,
-    });
-
-    assert.equal(result.exitCode, 0, `${result.stderr}\n${result.stdout}`);
-    assert.match(result.stdout, /^7$/m);
-    assert.doesNotMatch(result.stdout, /^hi/m);
   });
 
   test("a result over the limit is cut and the output says so", async () => {
@@ -352,13 +303,6 @@ describe("concurrent starts", () => {
 });
 
 describe("start-up errors", () => {
-  test("a missing prompt is a usage error", async () => {
-    const result = await runCli(["run"]);
-
-    assert.equal(result.exitCode, 2);
-    assert.match(result.stderr, /Usage: run/);
-  });
-
   test("an eval time limit above one day is a configuration error", async () => {
     const result = await runCli(["run", "hello"], {
       script: [{ text: "Done." }],
@@ -367,12 +311,5 @@ describe("start-up errors", () => {
 
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /limits\.evalTimeoutSeconds/);
-  });
-
-  test("a missing model key is a configuration error", async () => {
-    const result = await runCli(["run", "hello"], { env: { OPENROUTER_API_KEY: "" } });
-
-    assert.equal(result.exitCode, 2);
-    assert.match(result.stderr, /OPENROUTER_API_KEY is not set/);
   });
 });

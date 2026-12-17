@@ -47,6 +47,9 @@ test("export keeps each attempt, the task and the run times", async () => {
   assert.equal(summary.task_id, "one");
   assert.equal(summary.counts.failed_model_calls, 1);
   assert.equal(summary.tokens.input, 10);
+  // With no price table the task cost is unknown, not 0.
+  assert.equal(summary.cost_usd.model_calls_without_cost, 2);
+  assert.equal(summary.cost_usd.total, null);
   assert.ok(Object.values(summary.latency_ms).every((t) => t >= 0));
   assert.ok(summary.latency_ms.working <= summary.latency_ms.wall);
   const again = await exported(id);
@@ -336,14 +339,6 @@ test("cost includes billed failures, provider charges and dated fallback prices"
     reasoning: 3,
   });
 });
-test("missing prices keep the task cost unknown", async () => {
-  const result = await runCli(["run", "sum"], { script: [{ text: "ok" }] });
-  assert.equal(result.exitCode, 0, result.stderr);
-  const { summary } = await exported(result.threadId!);
-  assert.equal(summary.cost_usd.model_calls_without_cost, 1);
-  assert.equal(summary.cost_usd.total, null);
-});
-
 test("export hashes each archived file and keeps the trajectory after end", async () => {
   const result = await runCli(["run", "save"], {
     script: [

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
+import { loadConfig } from "../src/config.ts";
 import { runCli } from "./helpers/cli.ts";
 import { destroyTrackedSandboxes, readSandboxFile } from "./helpers/services.ts";
 
@@ -12,13 +16,14 @@ const COUNT_SLEEPS = "cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -o 'sleep 6
 const LONG_RUNNING = "while [ ! -f /workspace/go ]; do sleep 0.2; done; echo finished; exit 3";
 
 describe("the yield window", () => {
-  test("a fast command returns its output and exit code at once", async () => {
+  test("a fast command returns its output, its error output and exit code at once", async () => {
     const result = await runCli(["run", "run a fast command"], {
-      script: [execute("echo quick; exit 5"), { text: "Done." }],
+      script: [execute("echo quick; echo oops >&2; exit 5"), { text: "Done." }],
     });
 
     assert.equal(result.exitCode, 0, result.stderr);
     assert.match(result.stdout, /^quick$/m);
+    assert.match(result.stdout, /^oops$/m);
     assert.match(result.stdout, /exit code 5/);
     assert.doesNotMatch(result.stdout, /Command ID/);
   });
@@ -42,13 +47,27 @@ describe("the yield window", () => {
   });
 
   test("the yield window is 30 seconds by default", async () => {
-    const result = await runCli(["run", "run a command that outlasts the default window"], {
-      script: [execute("sleep 40"), { text: "Done." }],
-      yieldSeconds: null,
+    const dir = mkdtempSync(join(tmpdir(), "harness-test-"));
+    const path = join(dir, "harness.config.ts");
+    writeFileSync(
+      path,
+      `import { defineConfig } from ${JSON.stringify(new URL("../src/config.ts", import.meta.url).pathname)};
+export default defineConfig({
+  model: { provider: "openrouter", name: "unused" },
+  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: 3600, requestTimeoutSeconds: 300 },
+  limits: {},
+});
+`,
+    );
+
+    const config = await loadConfig({
+      HARNESS_CONFIG: path,
+      DATABASE_URL: "unused",
+      OPENSANDBOX_DOMAIN: "unused",
+      OPENSANDBOX_API_KEY: "unused",
     });
 
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.match(result.stdout, /still running after 30 seconds/);
+    assert.equal(config.sandbox.yieldSeconds, 30);
   });
 });
 

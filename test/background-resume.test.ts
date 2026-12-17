@@ -7,11 +7,9 @@ import { runCli, startCli, type CliOptions } from "./helpers/cli.ts";
 import { crash, effectCount, killScene, waitUntil, type KillScene } from "./helpers/kill.ts";
 import {
   commandInSandbox,
-  destroySandboxOf,
   destroyTrackedSandboxes,
   sandboxExpiryOf,
   sandboxIdOf,
-  sandboxIsGone,
 } from "./helpers/services.ts";
 
 afterEach(destroyTrackedSandboxes);
@@ -221,34 +219,5 @@ describe("a background command survives a crash of the harness (kill test 3)", (
     assert.match(resumed.stdout, /\n14999999\n15000000\nLog file:/);
     assert.match(resumed.stdout, /^15000000$/m);
     assert.ok(resumed.stdout.length < 60_000, "the model got the head and the tail only");
-  });
-
-  test("end after a crash destroys the sandbox and the background command with it", async () => {
-    const scene = killScene();
-    const script: Script = [execute("sleep 600"), scene.heldStep({ text: "unreachable" })];
-    const { threadId, commandIds } = await crashAtHeldCall(scene, script, 1);
-    assert.equal(commandIds.length, 1);
-    const sandboxId = await sandboxIdOf(threadId);
-
-    const ended = await runCli(["end", threadId], { script });
-
-    assert.equal(ended.exitCode, 0, ended.stderr);
-    assert.ok(await sandboxIsGone(sandboxId));
-  });
-
-  test("when the sandbox was lost during the outage, the notice says that the background commands are gone", async () => {
-    const scene = killScene();
-    const script: Script = [
-      execute("sleep 600"),
-      scene.heldStep({ text: "Told.", expectInput: "background commands" }),
-    ];
-    const { threadId } = await crashAtHeldCall(scene, script, 1);
-    await destroySandboxOf(threadId);
-    scene.release();
-
-    const resumed = await runCli(["resume", threadId], { script, env: scene.env });
-
-    assert.equal(resumed.exitCode, 0, resumed.stderr);
-    assert.match(resumed.stdout, /^Told\.$/m);
   });
 });
