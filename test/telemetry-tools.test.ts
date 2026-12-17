@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
-import type { Script } from "../src/agent/scripted-model.ts";
+import type { Script } from "../src/agent/index.ts";
 import { runCli, startCli } from "./helpers/cli.ts";
 import { crash, killScene, waitForOutput } from "./helpers/kill.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";

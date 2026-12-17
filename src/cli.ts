@@ -1,8 +1,7 @@
-import { exportThread } from "./trajectory/export.ts";
 import { parseArgs } from "node:util";
 import { checksFor, runStartChecks } from "./checks.ts";
 import { ConfigError, loadConfig } from "./config.ts";
-import { endThread, resume, run } from "./thread/runner.ts";
+import { endThread, exportThread, resume, run } from "./thread/index.ts";
 import { shutdownTelemetry, startTelemetry } from "./telemetry.ts";
 import { UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
 

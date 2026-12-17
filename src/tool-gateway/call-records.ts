@@ -1,4 +1,4 @@
-import { transaction, type Recorder } from "../trajectory/store.ts";
+import { transaction, type Recorder } from "../trajectory/index.ts";
 import type pg from "pg";
 
 /**

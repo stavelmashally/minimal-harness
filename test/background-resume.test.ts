@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { logPathOf } from "../src/sandbox/process-manager.ts";
-import type { Script } from "../src/agent/scripted-model.ts";
+import { logPathOf } from "../src/sandbox/index.ts";
+import type { Script } from "../src/agent/index.ts";
 import { runCli, startCli, type CliOptions } from "./helpers/cli.ts";
 import { crash, effectCount, killScene, waitUntil, type KillScene } from "./helpers/kill.ts";
 import {

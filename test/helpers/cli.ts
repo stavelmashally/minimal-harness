@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Script } from "../../src/agent/scripted-model.ts";
+import type { Script } from "../../src/agent/index.ts";
 import { serviceEnv, trackThread } from "./services.ts";
 
 const CLI = new URL("../../src/cli.ts", import.meta.url).pathname;

@@ -24,10 +24,10 @@ import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import type { Serialized } from "@langchain/core/load/serializable";
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatGeneration, LLMResult } from "@langchain/core/outputs";
-import type { RawUsage } from "./trajectory/cost.ts";
-import type { CallEnd } from "./tool-gateway/call-records.ts";
+import type { RawUsage } from "./trajectory/index.ts";
+import type { CallEnd } from "./tool-gateway/index.ts";
 import { ConfigError } from "./config.ts";
-import { executeStateOf } from "./sandbox/process-manager.ts";
+import { executeStateOf } from "./sandbox/index.ts";
 import type { RunOutcome, ThreadId } from "./types.ts";
 
 /**

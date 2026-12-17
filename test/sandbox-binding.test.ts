@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
-import { acquireSandbox, type SandboxBackend } from "../src/sandbox/sandbox.ts";
-import { sandboxBinding } from "../src/code-runtime/sandbox-binding.ts";
+import { acquireSandbox, type SandboxBackend } from "../src/sandbox/index.ts";
+import { sandboxBinding } from "../src/code-runtime/index.ts";
 import { runCli, type CliResult } from "./helpers/cli.ts";
 import {
   commandInSandbox,
