@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { list } from "tar";
-import type { SandboxBackend } from "../sandbox/sandbox.ts";
+import type { SandboxBackend } from "../sandbox/index.ts";
 
 // Hash the archived bytes. A background command can change a file after tar reads it.
 export async function snapshot(backend: SandboxBackend, dir: string) {

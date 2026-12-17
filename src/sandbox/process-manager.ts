@@ -1,4 +1,4 @@
-import { captureCommand } from "../trajectory/observation.ts";
+import { captureCommand } from "../trajectory/index.ts";
 import type { Sandbox } from "@alibaba-group/opensandbox";
 import type { ExecuteResponse } from "deepagents";
 import { HELPER_NAME, waitSeconds } from "./command-helper.ts";

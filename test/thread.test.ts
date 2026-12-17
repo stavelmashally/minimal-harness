@@ -10,7 +10,7 @@ import {
   sandboxIdOf,
   sandboxIsGone,
 } from "./helpers/services.ts";
-import type { Script } from "../src/agent/scripted-model.ts";
+import type { Script } from "../src/agent/index.ts";
 
 afterEach(destroyTrackedSandboxes);
 

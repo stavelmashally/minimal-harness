@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": [
+              "**/agent/*",
+              "!**/agent/index.ts",
+              "**/code-runtime/*",
+              "!**/code-runtime/index.ts",
+              "**/sandbox/*",
+              "!**/sandbox/index.ts",
+              "**/thread/*",
+              "!**/thread/index.ts",
+              "**/tool-gateway/*",
+              "!**/tool-gateway/index.ts",
+              "**/trajectory/*",
+              "!**/trajectory/index.ts"
+            ],
+            "message": "Import from the index.ts of the module. The other files of a module are private to it."
+          }
+        ]
+      }
+    ]
+  }
+}

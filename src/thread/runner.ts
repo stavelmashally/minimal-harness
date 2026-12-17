@@ -2,9 +2,7 @@ import { createFilesystemMiddleware } from "deepagents";
 import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { AIMessage, ToolMessage } from "@langchain/core/messages";
-import { ModelRecorder } from "../trajectory/callback.ts";
-import { Recorder } from "../trajectory/store.ts";
-import { runMetadata } from "../trajectory/metadata.ts";
+import { ModelRecorder, Recorder, runMetadata } from "../trajectory/index.ts";
 import pg from "pg";
 import {
   buildAgent,
@@ -12,25 +10,22 @@ import {
   buildStateReader,
   isModelCallLimitError,
   saveWorkspaceReset,
-} from "../agent/agent.ts";
+  createModel,
+} from "../agent/index.ts";
 import type { Config } from "../config.ts";
-import { CallRecords } from "../tool-gateway/call-records.ts";
-import { CodeRuntime } from "../code-runtime/code-runtime.ts";
+import { CallRecords, createToolGateway } from "../tool-gateway/index.ts";
+import { CodeRuntime, sandboxBinding, toolsBinding } from "../code-runtime/index.ts";
 import { IntentRecords } from "./interruption-guard.ts";
-import { createToolGateway } from "../tool-gateway/mcp-tool-gateway.ts";
-import { createModel } from "../agent/model.ts";
 import {
   acquireSandbox,
   destroySandbox,
   WORKSPACE_RESET_NOTICE,
   type SandboxBackend,
-} from "../sandbox/sandbox.ts";
+} from "../sandbox/index.ts";
 import { busyError, claimThread, RunLock } from "./run-state.ts";
-import { sandboxBinding } from "../code-runtime/sandbox-binding.ts";
 import { startRunTrace } from "../telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
-import type { ToolGateway } from "../tool-gateway/tool-gateway.ts";
-import { toolsBinding } from "../code-runtime/tools-binding.ts";
+import type { ToolGateway } from "../tool-gateway/index.ts";
 import {
   newThreadId,
   UsageError,

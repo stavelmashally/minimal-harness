@@ -4,8 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "./cli.ts";
-import type { Event } from "../../src/trajectory/events.ts";
-import type { summarize } from "../../src/trajectory/summary.ts";
+import type { Event, summarize } from "../../src/trajectory/index.ts";
 
 export async function exported(threadId: string) {
   const root = mkdtempSync(join(tmpdir(), "trajectory-"));

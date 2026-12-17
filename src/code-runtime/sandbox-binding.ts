@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { BindingTree } from "./code-runtime.ts";
-import { WORKSPACE_FILE_LIMIT_BYTES, type WorkspaceFiles } from "../sandbox/sandbox.ts";
+import { WORKSPACE_FILE_LIMIT_BYTES, type WorkspaceFiles } from "../sandbox/index.ts";
 
 /** PATH_MAX of Linux. A longer path cannot name a file. */
 const MAX_PATH_BYTES = 4096;

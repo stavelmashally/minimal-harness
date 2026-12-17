@@ -6,10 +6,8 @@ import { ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import assert from "node:assert/strict";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import pg from "pg";
-import { buildStateReader } from "../../src/agent/agent.ts";
-import { CodeRuntime } from "../../src/code-runtime/code-runtime.ts";
-import { createModel } from "../../src/agent/model.ts";
-import { CALL_LOG_ENV, type Script } from "../../src/agent/scripted-model.ts";
+import { buildStateReader, createModel, CALL_LOG_ENV, type Script } from "../../src/agent/index.ts";
+import { CodeRuntime } from "../../src/code-runtime/index.ts";
 import type { CliResult, RunningCli } from "./cli.ts";
 import { readSandboxFile, serviceEnv } from "./services.ts";
 

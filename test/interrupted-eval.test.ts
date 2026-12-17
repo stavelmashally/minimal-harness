@@ -18,7 +18,7 @@ import {
 } from "./helpers/kill.ts";
 import { startTestToolServer, type TestToolServer } from "./helpers/mcp-server.ts";
 import { destroyTrackedSandboxes } from "./helpers/services.ts";
-import type { Script } from "../src/agent/scripted-model.ts";
+import type { Script } from "../src/agent/index.ts";
 
 afterEach(destroyTrackedSandboxes);
 
