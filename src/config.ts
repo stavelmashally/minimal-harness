@@ -95,24 +95,14 @@ export type ModelConfig =
 
 export type ToolServerConfig = z.output<typeof toolServerSchema>;
 
+type FileOutput = z.output<typeof fileConfigSchema>;
+
 export interface Config {
-  readonly priceTable?: z.output<typeof fileConfigSchema>["priceTable"];
+  readonly priceTable?: FileOutput["priceTable"];
   readonly databaseUrl: string;
   readonly model: ModelConfig;
-  readonly sandbox: {
-    readonly image: string;
-    readonly lifetimeSeconds: number;
-    readonly yieldSeconds: number;
-    readonly requestTimeoutSeconds: number;
-    readonly domain: string;
-    readonly apiKey: string;
-  };
-  readonly limits: {
-    readonly maxModelCalls: number;
-    readonly modelAttempts: number;
-    readonly retryBackoffMs: number;
-    readonly evalTimeoutSeconds: number;
-  };
+  readonly sandbox: Readonly<FileOutput["sandbox"] & { domain: string; apiKey: string }>;
+  readonly limits: Readonly<FileOutput["limits"]>;
   /** The tool servers. Each one names the variable that holds its token, never the token. */
   readonly toolServers: readonly ToolServerConfig[];
 }
@@ -169,7 +159,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
 }
 
 async function resolveModel(
-  model: z.output<typeof fileConfigSchema>["model"],
+  model: FileOutput["model"],
   env: z.output<typeof envSchema>,
   configDir: string,
 ): Promise<ModelConfig> {

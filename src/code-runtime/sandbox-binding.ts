@@ -39,12 +39,7 @@ const writeSchema = z.strictObject({
 function parse<T>(schema: z.ZodType<T>, name: string, args: unknown, usage: string): T {
   const result = schema.safeParse(args);
   if (result.success) return result.data;
-  const issues = result.error.issues
-    .map((issue) =>
-      issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
-    )
-    .join("; ");
-  throw new Error(`sandbox.${name} expects ${usage}. ${issues}.`);
+  throw new Error(`sandbox.${name} expects ${usage}.\n${z.prettifyError(result.error)}`);
 }
 
 /** Let at most `max` calls run at a time. A call that waits stops waiting when its signal aborts. */
