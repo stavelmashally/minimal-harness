@@ -12,7 +12,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { ArgumentChecker } from "./argument-check.ts";
 import type { CallEnd, CallRecords } from "./call-records.ts";
-import type { ToolServerConfig } from "./config.ts";
+import type { ToolServerConfig } from "../config.ts";
 import {
   GatewayError,
   type CallContext,
@@ -21,7 +21,7 @@ import {
   type ToolGateway,
   type ToolServerSummary,
 } from "./tool-gateway.ts";
-import { noGatewayTracer, type GatewayCallSpan, type GatewayTracer } from "./telemetry.ts";
+import { noGatewayTracer, type GatewayCallSpan, type GatewayTracer } from "../telemetry.ts";
 import { signatureOf } from "./tool-signature.ts";
 
 /** Connect and list the tools within this time. A tool server that is down must not hold up eval code. */

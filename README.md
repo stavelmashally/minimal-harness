@@ -104,7 +104,7 @@ A scripted model can replace the real model. The script in `examples/hello.scrip
 HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "make a file"
 ```
 
-The image holds a copy of `examples/`. After you change a script or add one, build the image again: `docker compose build harness`. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/scripted-model.ts` has the full schema.
+The image holds a copy of `examples/`. After you change a script or add one, build the image again: `docker compose build harness`. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/agent/scripted-model.ts` has the full schema.
 
 Open [Phoenix](http://localhost:26006) and select **default → Sessions**. Each thread has one session. Each run has one trace. Select a run to see its prompt, model calls, tool arguments, results and final answer.
 

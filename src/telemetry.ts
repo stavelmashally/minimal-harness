@@ -25,9 +25,9 @@ import type { Serialized } from "@langchain/core/load/serializable";
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatGeneration, LLMResult } from "@langchain/core/outputs";
 import type { RawUsage } from "./trajectory/cost.ts";
-import type { CallEnd } from "./call-records.ts";
+import type { CallEnd } from "./tool-gateway/call-records.ts";
 import { ConfigError } from "./config.ts";
-import { executeStateOf } from "./process-manager.ts";
+import { executeStateOf } from "./sandbox/process-manager.ts";
 import type { RunOutcome, ThreadId } from "./types.ts";
 
 /**

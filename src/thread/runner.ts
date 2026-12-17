@@ -2,9 +2,9 @@ import { createFilesystemMiddleware } from "deepagents";
 import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { AIMessage, ToolMessage } from "@langchain/core/messages";
-import { ModelRecorder } from "./trajectory/callback.ts";
-import { Recorder } from "./trajectory/store.ts";
-import { runMetadata } from "./trajectory/metadata.ts";
+import { ModelRecorder } from "../trajectory/callback.ts";
+import { Recorder } from "../trajectory/store.ts";
+import { runMetadata } from "../trajectory/metadata.ts";
 import pg from "pg";
 import {
   buildAgent,
@@ -12,26 +12,32 @@ import {
   buildStateReader,
   isModelCallLimitError,
   saveWorkspaceReset,
-} from "./agent.ts";
-import type { Config } from "./config.ts";
-import { CallRecords } from "./call-records.ts";
-import { CodeRuntime } from "./code-runtime.ts";
+} from "../agent/agent.ts";
+import type { Config } from "../config.ts";
+import { CallRecords } from "../tool-gateway/call-records.ts";
+import { CodeRuntime } from "../code-runtime/code-runtime.ts";
 import { IntentRecords } from "./interruption-guard.ts";
-import { createToolGateway } from "./mcp-tool-gateway.ts";
-import { createModel } from "./model.ts";
+import { createToolGateway } from "../tool-gateway/mcp-tool-gateway.ts";
+import { createModel } from "../agent/model.ts";
 import {
   acquireSandbox,
   destroySandbox,
   WORKSPACE_RESET_NOTICE,
   type SandboxBackend,
-} from "./sandbox.ts";
+} from "../sandbox/sandbox.ts";
 import { busyError, claimThread, RunLock } from "./run-state.ts";
-import { sandboxBinding } from "./sandbox-binding.ts";
-import { startRunTrace } from "./telemetry.ts";
+import { sandboxBinding } from "../code-runtime/sandbox-binding.ts";
+import { startRunTrace } from "../telemetry.ts";
 import { setupSchema, ThreadStore } from "./threads.ts";
-import type { ToolGateway } from "./tool-gateway.ts";
-import { toolsBinding } from "./tools-binding.ts";
-import { newThreadId, UsageError, type RunEvent, type RunOutcome, type ThreadId } from "./types.ts";
+import type { ToolGateway } from "../tool-gateway/tool-gateway.ts";
+import { toolsBinding } from "../code-runtime/tools-binding.ts";
+import {
+  newThreadId,
+  UsageError,
+  type RunEvent,
+  type RunOutcome,
+  type ThreadId,
+} from "../types.ts";
 
 /**
  * The nodes that make messages. A middleware node can return the whole state, so its

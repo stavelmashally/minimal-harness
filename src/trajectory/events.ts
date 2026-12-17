@@ -1,4 +1,4 @@
-import type { CallEnd, RecordedCall } from "../call-records.ts";
+import type { CallEnd, RecordedCall } from "../tool-gateway/call-records.ts";
 import type { Config } from "../config.ts";
 import type { RunOutcome } from "../types.ts";
 

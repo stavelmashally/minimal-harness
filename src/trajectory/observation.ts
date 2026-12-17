@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { CommandResult } from "../process-manager.ts";
+import type { CommandResult } from "../sandbox/process-manager.ts";
 import type { Observation } from "./events.ts";
 
 // Parallel calls can finish in any order. Capture the full result before the tool cuts it for the model.

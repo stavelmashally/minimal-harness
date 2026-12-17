@@ -1,12 +1,12 @@
-import { capturedResult } from "./trajectory/observation.ts";
-import type { Action, Observation } from "./trajectory/events.ts";
-import { transaction, type Recorder } from "./trajectory/store.ts";
-import type { CallRecords } from "./call-records.ts";
+import { capturedResult } from "../trajectory/observation.ts";
+import type { Action, Observation } from "../trajectory/events.ts";
+import { transaction, type Recorder } from "../trajectory/store.ts";
+import type { CallRecords } from "../tool-gateway/call-records.ts";
 import { ToolMessage } from "@langchain/core/messages";
 import { createMiddleware, tool } from "langchain";
 import type pg from "pg";
 import { z } from "zod";
-import type { CallState, RecordedCall } from "./call-records.ts";
+import type { CallState, RecordedCall } from "../tool-gateway/call-records.ts";
 
 /** One agent tool call of a thread. The model gives the tool call ID, and the checkpoint keeps it. */
 export interface ToolCallKey {

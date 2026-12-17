@@ -1,6 +1,6 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { ChatOpenRouter, type ChatOpenRouterInput } from "@langchain/openrouter";
-import type { ModelConfig } from "./config.ts";
+import type { ModelConfig } from "../config.ts";
 import { ScriptedChatModel } from "./scripted-model.ts";
 
 export interface HarnessModel {

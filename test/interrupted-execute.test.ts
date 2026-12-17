@@ -25,7 +25,7 @@ import {
   type SandboxRequest,
 } from "./helpers/sandbox-proxy.ts";
 import { createFreshDatabase, destroyTrackedSandboxes } from "./helpers/services.ts";
-import type { Script } from "../src/scripted-model.ts";
+import type { Script } from "../src/agent/scripted-model.ts";
 
 afterEach(destroyTrackedSandboxes);
 

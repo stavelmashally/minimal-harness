@@ -1,5 +1,5 @@
 import pg from "pg";
-import { UsageError, type ThreadId } from "./types.ts";
+import { UsageError, type ThreadId } from "../types.ts";
 
 /** The name that Postgres hashes into the advisory lock key of a thread. */
 export const runLockName = (threadId: ThreadId): string => `minimal-harness:run:${threadId}`;

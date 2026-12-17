@@ -1,15 +1,15 @@
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { createDeepAgent, registerHarnessProfile } from "deepagents";
-import { EVAL_TOOL_NAME, type CodeRuntime } from "./code-runtime.ts";
-import { MAX_OUTPUT_CHARS } from "./eval-output.ts";
+import { EVAL_TOOL_NAME, type CodeRuntime } from "../code-runtime/code-runtime.ts";
+import { MAX_OUTPUT_CHARS } from "../code-runtime/eval-output.ts";
 import { HumanMessage } from "@langchain/core/messages";
-import type { CallRecords } from "./call-records.ts";
+import type { CallRecords } from "../tool-gateway/call-records.ts";
 import {
   INTERRUPTED_COMMAND,
   interruptedEvalError,
   interruptionGuard,
   type IntentRecords,
-} from "./interruption-guard.ts";
+} from "../thread/interruption-guard.ts";
 import {
   createMiddleware,
   modelCallLimitMiddleware,
@@ -17,17 +17,17 @@ import {
   toolErrorMiddleware,
 } from "langchain";
 import { z } from "zod";
-import type { Config } from "./config.ts";
+import type { Config } from "../config.ts";
 import type { HarnessModel } from "./model.ts";
-import { yieldPrompt } from "./process-manager.ts";
+import { yieldPrompt } from "../sandbox/process-manager.ts";
 import {
   WORKSPACE,
   WORKSPACE_FILE_LIMIT_BYTES,
   WORKSPACE_RESET_NOTICE,
   type SandboxBackend,
-} from "./sandbox.ts";
-import type { ToolServerSummary } from "./tool-gateway.ts";
-import { toolServersPrompt } from "./tools-binding.ts";
+} from "../sandbox/sandbox.ts";
+import type { ToolServerSummary } from "../tool-gateway/tool-gateway.ts";
+import { toolServersPrompt } from "../code-runtime/tools-binding.ts";
 
 const HIDDEN_TOOLS = [
   "ls",

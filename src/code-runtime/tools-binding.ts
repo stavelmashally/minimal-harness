@@ -1,5 +1,5 @@
 import type { BindingTree, HostFunction } from "./code-runtime.ts";
-import type { ToolGateway, ToolServerSummary } from "./tool-gateway.ts";
+import type { ToolGateway, ToolServerSummary } from "../tool-gateway/tool-gateway.ts";
 
 const DESCRIBE_USAGE =
   'Call describe as tools.describe("<server>") or tools.describe("<server>", "<tool>").';

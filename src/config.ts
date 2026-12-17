@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { scriptSchema, type Script } from "./scripted-model.ts";
+import { scriptSchema, type Script } from "./agent/scripted-model.ts";
 
 // Strict at every level: a typo such as `limits.maxModelCall` must be an error, because a
 // default fills the setting that the operator meant to change.
