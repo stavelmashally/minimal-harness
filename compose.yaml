@@ -104,7 +104,9 @@ services:
     build: ./sandbox
     image: minimal-harness-sandbox:latest
     restart: "no"
-    command: ["true"]
+    # The service only builds the image, so its container ends at once. The AIO image starts its
+    # desktop in its entrypoint, so the entrypoint must be replaced, not only the command.
+    entrypoint: ["true"]
 
   phoenix:
     image: arizephoenix/phoenix:version-23.0.0
