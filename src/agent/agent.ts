@@ -23,7 +23,9 @@ import {
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import type { HarnessModel } from "./model.ts";
+import { screenshotMiddleware } from "./screenshots.ts";
 import {
+  desktopPrompt,
   yieldPrompt,
   WORKSPACE,
   WORKSPACE_FILE_LIMIT_BYTES,
@@ -63,13 +65,23 @@ const workspaceResetMiddleware = createMiddleware({
       : undefined,
 });
 
-export const systemPrompt = (yieldSeconds: number, servers: readonly ToolServerSummary[]) =>
-  [SYSTEM_PROMPT, yieldPrompt(yieldSeconds), toolServersPrompt(servers)].filter(Boolean).join(" ");
+export const systemPrompt = (
+  sandbox: Pick<Config["sandbox"], "yieldSeconds" | "desktop">,
+  servers: readonly ToolServerSummary[],
+) =>
+  [
+    SYSTEM_PROMPT,
+    yieldPrompt(sandbox.yieldSeconds),
+    sandbox.desktop ? desktopPrompt() : "",
+    toolServersPrompt(servers),
+  ]
+    .filter(Boolean)
+    .join(" ");
 
 export function buildAgent(options: {
   model: HarnessModel;
   backend: SandboxBackend;
-  yieldSeconds: number;
+  sandbox: Pick<Config["sandbox"], "yieldSeconds" | "desktop">;
   checkpointer: BaseCheckpointSaver;
   codeRuntime: CodeRuntime;
   intents: IntentRecords;
@@ -101,6 +113,9 @@ export function buildAgent(options: {
       }),
       modelCallLimitMiddleware({ runLimit: options.limits.maxModelCalls, exitBehavior: "error" }),
       workspaceResetMiddleware,
+      ...(options.sandbox.desktop
+        ? [screenshotMiddleware(options.backend, options.sandbox.desktop.maxScreenshots)]
+        : []),
       interruptionGuard(options.intents, {
         execute: () => INTERRUPTED_COMMAND,
         [EVAL_TOOL_NAME]: async ({ threadId, toolCallId }) =>
@@ -110,7 +125,7 @@ export function buildAgent(options: {
           ),
       }),
     ],
-    systemPrompt: systemPrompt(options.yieldSeconds, options.toolServers),
+    systemPrompt: systemPrompt(options.sandbox, options.toolServers),
     tools: [options.codeRuntime.evalTool],
   });
 }
@@ -170,7 +185,7 @@ export const buildStateReader = (options: {
     backend: undefined as unknown as SandboxBackend,
     intents: undefined as unknown as IntentRecords,
     callRecords: undefined as unknown as CallRecords,
-    yieldSeconds: 0,
+    sandbox: { yieldSeconds: 0 },
     toolServers: [],
   });
 

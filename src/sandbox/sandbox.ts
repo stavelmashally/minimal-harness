@@ -4,7 +4,7 @@ import {
   Sandbox,
   SandboxException,
 } from "@alibaba-group/opensandbox";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -14,6 +14,7 @@ import {
   type FileUploadResponse,
 } from "deepagents";
 import { installCommandHelper } from "./command-helper.ts";
+import { installDesktopProgram } from "./desktop.ts";
 import type { Config } from "../config.ts";
 import { logPathOf, ProcessManager, render } from "./process-manager.ts";
 
@@ -253,18 +254,27 @@ class OpenSandboxBackend extends BaseSandbox {
   }
 
   /**
-   * Read a file of the workspace as UTF-8 text. One command in the sandbox checks the path and
+   * Read a file of the workspace as bytes. One command in the sandbox checks the path and
    * prints the file after its verdict. The host reads that output from the log file of the
    * command and stops at the limit, so the sandbox cannot make the host hold more.
    */
-  async readWorkspaceFile(path: string, signal?: AbortSignal): Promise<string> {
+  async readWorkspaceBytes(
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<{ realPath: string; bytes: Uint8Array }> {
     const { verdict, content } = await this.runFileScript("read", path, undefined, signal);
     if (verdict.kind !== "inside" || verdict.status !== "ok") throw refusal(verdict, path);
     if (content.length > WORKSPACE_FILE_LIMIT_BYTES) throw tooLarge(verdict.realPath);
+    return { realPath: verdict.realPath, bytes: content };
+  }
+
+  /** Read a file of the workspace as UTF-8 text. */
+  async readWorkspaceFile(path: string, signal?: AbortSignal): Promise<string> {
+    const { realPath, bytes } = await this.readWorkspaceBytes(path, signal);
     try {
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(content);
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
-      throw new WorkspaceFileError("not_text", `${verdict.realPath} is not valid UTF-8 text.`);
+      throw new WorkspaceFileError("not_text", `${realPath} is not valid UTF-8 text.`);
     }
   }
 
@@ -422,17 +432,29 @@ const connection = (config: SandboxConfig): ConnectionConfig =>
 const isGone = (error: unknown): boolean =>
   error instanceof SandboxException && (error.error.code?.endsWith("SANDBOX_NOT_FOUND") ?? false);
 
+/**
+ * The environment of a new sandbox. A desktop sandbox gets its own random API key for AIO. All
+ * sandboxes share one Docker network, and AIO listens on all interfaces, so without a key the
+ * model code of one sandbox could use the shell and the browser of another. The key is not kept
+ * anywhere. The `desktop` program reads it from its environment.
+ */
+const sandboxEnv = (config: SandboxConfig): Record<string, string> | undefined =>
+  config.desktop ? { ...config.env, SANDBOX_API_KEY: randomBytes(32).toString("hex") } : config.env;
+
 async function createSandbox(config: SandboxConfig): Promise<SandboxBackend> {
   const adapters = new AbortableAdapterFactory();
   const sandbox = await Sandbox.create({
     connectionConfig: connection(config),
     adapterFactory: adapters,
     image: config.image,
+    entrypoint: config.entrypoint,
+    env: sandboxEnv(config),
     timeoutSeconds: config.lifetimeSeconds,
   });
   try {
     await sandbox.commands.run(`mkdir -p ${WORKSPACE}`);
     await installCommandHelper(sandbox, config.yieldSeconds);
+    if (config.desktop) await installDesktopProgram(sandbox);
   } catch (error) {
     await sandbox.kill().catch(() => undefined);
     throw error;

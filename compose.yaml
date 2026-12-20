@@ -83,7 +83,8 @@ services:
 
   # Pulls the sandbox images that are missing, so that the first sandbox is not slow.
   # An image that is on the machine is not pulled, so a registry fault does not stop a run.
-  # ubuntu:24.04 is the sandbox image of the tests and of examples/scripted.config.ts.
+  # ubuntu:24.04 is the sandbox image of the tests and of examples/scripted.config.ts. The AIO
+  # image is the base of sandbox/Dockerfile. Keep its tag the same as in that file.
   sandbox-images:
     image: docker:29-cli
     restart: "no"
@@ -92,7 +93,7 @@ services:
     entrypoint: ["sh", "-c"]
     command:
       - |
-        for image in opensandbox/execd:release-1.3.0 ubuntu:24.04; do
+        for image in opensandbox/execd:release-1.3.0 ubuntu:24.04 ghcr.io/agent-infra/sandbox:1.11.0; do
           docker image inspect "$$image" > /dev/null 2>&1 || docker pull "$$image" || exit 1
         done
 
@@ -103,7 +104,9 @@ services:
     build: ./sandbox
     image: minimal-harness-sandbox:latest
     restart: "no"
-    command: ["true"]
+    # The service only builds the image, so its container ends at once. The AIO image starts its
+    # desktop in its entrypoint, so the entrypoint must be replaced, not only the command.
+    entrypoint: ["true"]
 
   phoenix:
     image: arizephoenix/phoenix:version-23.0.0
