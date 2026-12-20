@@ -7,7 +7,7 @@ This guide gives the full behaviour of the harness. For the setup and the first 
 Give the thread ID to `--thread` to start a new run on the same thread:
 
 ```sh
-docker compose run --rm harness run "Show the file again" --thread 2e77078e-d386-4cca-beba-57f1eea23720
+./harness run "Show the file again" --thread 2e77078e-d386-4cca-beba-57f1eea23720
 ```
 
 The agent has the full history of the thread. It works in the same sandbox, so it finds the files of the earlier runs. The harness sets the sandbox to expire 24 hours after the start of each run, and again after its end. This holds also when the run fails.
@@ -21,7 +21,7 @@ A thread ID that does not exist, or that has ended, is a usage error with exit c
 If the harness process stops during a run, for example after `kill -9` or a power loss, the thread keeps its state in Postgres. Continue the run with `resume`:
 
 ```sh
-docker compose run --rm harness resume 2e77078e-d386-4cca-beba-57f1eea23720
+./harness resume 2e77078e-d386-4cca-beba-57f1eea23720
 ```
 
 The run continues from the last completed step. A model call that did not finish is made again. A model call or a command that finished is not done again. The CLI prints only what happens after the resume.
@@ -88,7 +88,7 @@ Some cases give the error although the code did not run, or although it complete
 ## End a thread
 
 ```sh
-docker compose run --rm harness end 2e77078e-d386-4cca-beba-57f1eea23720
+./harness end 2e77078e-d386-4cca-beba-57f1eea23720
 ```
 
 `end` destroys the sandbox of the thread and deletes its intent records and call records. You cannot start a run on an ended thread. A second `end` on the same thread succeeds and does nothing. `end` on an `interrupted` thread gives up its run. `end` on a `running` thread is a usage error.
@@ -191,7 +191,7 @@ A resumed run has its own trace. Its `invoke_agent` span has a span link to the 
 
 Docker Compose starts Arize Phoenix by default at <http://localhost:26006>. The CLI can start without Phoenix. The same harness image works with any compatible OTLP/HTTP receiver. To start the supporting services without Phoenix, run `docker compose up -d --wait postgres opensandbox sandbox-images sandbox-image`. This command leaves an existing Phoenix container running.
 
-To change the receiver, set `OTEL_EXPORTER_OTLP_ENDPOINT` in `.env` to a base URL such as `http://collector:4318`. The next `docker compose run --rm harness run` uses the new endpoint. No rebuild is necessary.
+To change the receiver, set `OTEL_EXPORTER_OTLP_ENDPOINT` in `.env` to a base URL such as `http://collector:4318`. The next `./harness run` uses the new endpoint. No rebuild is necessary.
 
 - For a separate trace endpoint, set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to the full URL, including `/v1/traces`. This setting takes precedence over the base URL for traces.
 - Before you change the endpoint, check `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`. An explicit `SPAN_ONLY` sends content to the new receiver. Use `NO_CONTENT` to exclude it.

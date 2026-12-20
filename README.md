@@ -67,19 +67,19 @@ Three things turned out to be harder than the agent loop:
 
 You need only Docker with Compose. You do not need Node.js.
 
-1. Create `.env` with generated secrets: `./scripts/setup.sh`
+1. Create `.env`: `cp .env.example .env`
 2. Open `.env` and set `OPENROUTER_API_KEY`. The default model is Claude Sonnet 5.5 through [OpenRouter](https://openrouter.ai). To use a different model, change `model.name` in `harness.config.ts` to an OpenRouter model ID.
-3. Start the services: `docker compose up -d --wait`
+3. Start a run:
 
-The script keeps the values that `.env` already has, so you can run it again. If the Postgres volume exists from an earlier start, it keeps its old password. For a clean start, run `./scripts/setup.sh` first, then `docker compose down --volumes`, then step 3. Compose needs `.env`, so `down` fails before step 1 when `.env` does not exist.
+   ```sh
+   ./harness run "Open wikipedia.org in the browser and tell me the slogan under the logo"
+   ```
 
-The first start pulls the images and builds the sandbox image. It takes a few minutes. The services are Postgres, OpenSandbox, Arize Phoenix, a step that pulls the sandbox images and a step that builds the sandbox image from `sandbox/Dockerfile`. That image is the AIO Sandbox image (Ubuntu with a desktop, a browser, Python, git and curl), pinned to 1.11.0. It is large (about 8 GB), so the first start takes longer. The agent controls the desktop with the `desktop` program. See `docs/adr/0006-aio-sandbox-image-with-default-seccomp.md`. The pull step pulls only an image that is missing, so a registry fault does not stop a run when the images are on the machine.
+`./harness` does the rest each time. It fills the secrets in `.env` with random values (it keeps values that are set), starts the services with `docker compose up -d --wait`, and runs the command in the harness container with `docker compose run --rm --build harness`. Use it for each command: `./harness run "<prompt>" --thread <id>`, `./harness resume <id>` and `./harness end <id>`.
 
-Start a run:
+The first start pulls the images and builds the sandbox image, so it takes several minutes. The services are Postgres, OpenSandbox, Arize Phoenix, a step that pulls the sandbox images and a step that builds the sandbox image from `sandbox/Dockerfile`. That image is the AIO Sandbox image (Ubuntu with a desktop, a browser, Python, git and curl), pinned to 1.11.0. It is large (about 8 GB). The agent controls the desktop with the `desktop` program. See `docs/adr/0006-aio-sandbox-image-with-default-seccomp.md`. The pull step pulls only an image that is missing, so a registry fault does not stop a run when the images are on the machine.
 
-```sh
-docker compose run --rm harness run "Write hello to hello.txt and show the file"
-```
+If the Postgres volume exists from an earlier start, it keeps its old password. For a clean start, run `docker compose down --volumes`, then `./harness` again.
 
 The CLI prints the agent text, each command and its output as they occur. At the start and at the end it prints the thread ID. At the end it prints the state of the run:
 
@@ -101,10 +101,10 @@ state: completed
 A scripted model can replace the real model. The script in `examples/hello.script.json` makes one file and ends. Set `HARNESS_CONFIG=examples/scripted.config.ts` in `.env`, or on the command line:
 
 ```sh
-HARNESS_CONFIG=examples/scripted.config.ts docker compose run --rm harness run "make a file"
+HARNESS_CONFIG=examples/scripted.config.ts ./harness run "make a file"
 ```
 
-The image holds a copy of `examples/`. After you change a script or add one, build the image again: `docker compose build harness`. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/agent/scripted-model.ts` has the full schema.
+The image holds a copy of `examples/`. `./harness` builds the image again before each command, so a new or changed script applies at once. A script is a JSON list of steps. Each step is one reply of the model: its `text` and its `toolCalls`. `src/agent/scripted-model.ts` has the full schema.
 
 Open [Phoenix](http://localhost:26006) and select **default → Sessions**. Each thread has one session. Each run has one trace. Select a run to see its prompt, model calls, tool arguments, results and final answer.
 
@@ -119,7 +119,7 @@ More detail on each command, on crash and resume, on tool servers and on telemet
 1. Start a new thread. The optional `--task` value identifies the dataset item. You cannot use it with `--thread`.
 
    ```sh
-   docker compose run --rm harness run "Write hello to hello.txt" --task hello
+   ./harness run "Write hello to hello.txt" --task hello
    ```
 
 2. Wait for the run to stop. Copy the thread ID from the CLI output.

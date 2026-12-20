@@ -89,7 +89,9 @@ export default defineConfig({
 export function startCli(args: string[], options: CliOptions = {}): RunningCli {
   const env: NodeJS.ProcessEnv = { ...process.env, ...serviceEnv };
   delete env.HARNESS_CONFIG;
-  delete env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT;
+  // The tests check the defaults of the harness, so the telemetry settings of .env do not apply.
+  // A test sets the ones that it needs in `options.env`.
+  for (const name of Object.keys(env)) if (name.startsWith("OTEL_")) delete env[name];
   Object.assign(env, options.env);
   if (options.script) {
     env.HARNESS_CONFIG = writeScriptedConfig(
