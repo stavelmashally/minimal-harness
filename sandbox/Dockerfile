@@ -1,16 +1,22 @@
 # The image of the agent sandbox. The `sandbox-image` service in compose.yaml builds it, and
-# `sandbox.image` in harness.config.ts selects it. The sandbox binding needs bash and GNU
-# coreutils, which ubuntu has.
-FROM ubuntu:24.04
+# `sandbox.image` in harness.config.ts selects it. It is the AIO Sandbox image with the settings
+# that the harness needs. AIO has a desktop, a browser, bash, GNU coreutils, curl, git and
+# Python 3, so the sandbox binding and the `desktop` program need nothing more. To add a
+# program, install it here. This is the way that the AIO FAQ gives for an extra package.
+#
+# The tag is a pinned 1.x version. Never use `latest`. The newer AIO daemon images are for
+# amd64 only and come from a registry in Beijing, so they do not run on a Mac with
+# Apple silicon. Docs: docs/adr/0006-aio-sandbox-image-with-default-seccomp.md.
+FROM ghcr.io/agent-infra/sandbox:1.11.0
 
-# python-is-python3 makes `python` run python3. ca-certificates lets curl and git use HTTPS.
-RUN apt-get update \
-  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates \
-    curl \
-    git \
-    python3 \
-    python3-pip \
-    python3-venv \
-    python-is-python3 \
-  && rm -rf /var/lib/apt/lists/*
+# The screen is 1280x800. Claude computer-use guidance says that a screen of this size or
+# smaller needs no scaling, so a coordinate on a screenshot is a coordinate of the screen.
+ENV DISPLAY_WIDTH=1280 \
+    DISPLAY_HEIGHT=800 \
+    WORKSPACE=/workspace
+
+# AIO asks for seccomp "unconfined" and a shared memory of 2 GB. We keep the default seccomp
+# profile of Docker, and OpenSandbox gives the sandbox 64 MB of /dev/shm. Chromium needs two
+# flags then: --no-sandbox, because the user namespaces of its own sandbox are not allowed,
+# and --disable-dev-shm-usage, because the shared memory is small.
+ENV BROWSER_EXTRA_ARGS="--no-sandbox --disable-dev-shm-usage"

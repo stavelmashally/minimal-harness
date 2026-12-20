@@ -49,6 +49,11 @@ const fileConfigSchema = z.strictObject({
   ]),
   sandbox: z.strictObject({
     image: z.string().min(1),
+    // The process that starts in the sandbox. Without it, the image decides. An image that
+    // needs its own start script, such as the AIO image, sets it here.
+    entrypoint: z.array(z.string().min(1)).min(1).optional(),
+    // Environment variables of the sandbox, for settings that the image does not hold.
+    env: z.record(z.string().min(1), z.string()).optional(),
     lifetimeSeconds: z.number().int().positive(),
     yieldSeconds: z.number().int().positive().default(30),
     requestTimeoutSeconds: z.number().int().positive(),

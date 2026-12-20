@@ -428,6 +428,8 @@ async function createSandbox(config: SandboxConfig): Promise<SandboxBackend> {
     connectionConfig: connection(config),
     adapterFactory: adapters,
     image: config.image,
+    entrypoint: config.entrypoint,
+    env: config.env,
     timeoutSeconds: config.lifetimeSeconds,
   });
   try {
