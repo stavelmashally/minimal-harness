@@ -1,0 +1,19 @@
+#!/bin/sh
+# Run the harness with one command. It needs only Docker with Compose.
+#   ./harness run "<prompt>"          start a thread
+#   ./harness run "<prompt>" --thread <id>, ./harness resume <id>, ./harness end <id>
+# Before the first run, create .env: cp .env.example .env, then set OPENROUTER_API_KEY in it.
+# Each call fills the missing secrets in .env, starts the services (the first start downloads the
+# images, about 9 GB), and runs the command in the harness container. The traces go to Arize
+# Phoenix at http://localhost:26006.
+set -eu
+
+cd "$(dirname "$0")"
+if [ ! -f .env ]; then
+  echo "There is no .env. Create it with: cp .env.example .env" >&2
+  echo "Then set OPENROUTER_API_KEY in .env." >&2
+  exit 1
+fi
+./scripts/setup.sh >/dev/null
+docker compose up -d --wait >&2
+exec docker compose run --rm --build harness "$@"
