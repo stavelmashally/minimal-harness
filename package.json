@@ -6,6 +6,7 @@
   "description": "How does an agent behave with a minimal toolset? Two tools, a computer and code execution, against the classic many-tools agent",
   "type": "module",
   "scripts": {
+    "harness": "scripts/harness.sh",
     "typecheck": "tsc",
     "lint": "oxlint",
     "format": "oxfmt src test examples harness.config.ts",

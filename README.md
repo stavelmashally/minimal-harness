@@ -108,6 +108,8 @@ The image holds a copy of `examples/`. After you change a script or add one, bui
 
 Open [Phoenix](http://localhost:26006) and select **default → Sessions**. Each thread has one session. Each run has one trace. Select a run to see its prompt, model calls, tool arguments, results and final answer.
 
+To run the CLI on the host instead of in a container, install Node.js 26 and run `pnpm install`, then use `scripts/harness.sh` (or `pnpm harness`) with the same commands, for example `scripts/harness.sh run "Write hello to hello.txt"`. It connects to the Compose services on their host ports and sends traces to the same Phoenix.
+
 To [change the OTLP/HTTP receiver](docs/guide.md#telemetry), set `OTEL_EXPORTER_OTLP_ENDPOINT` in `.env`. The harness can run without Phoenix. Check the content setting before you change the receiver. An explicit `SPAN_ONLY` applies to every receiver.
 
 **Privacy.** Local Phoenix stores trace content in the `phoenix-data` volume without authentication. The data can include secrets. Set `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=NO_CONTENT` to exclude content from new traces.
