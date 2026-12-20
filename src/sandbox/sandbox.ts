@@ -14,6 +14,7 @@ import {
   type FileUploadResponse,
 } from "deepagents";
 import { installCommandHelper } from "./command-helper.ts";
+import { installDesktopProgram } from "./desktop.ts";
 import type { Config } from "../config.ts";
 import { logPathOf, ProcessManager, render } from "./process-manager.ts";
 
@@ -435,6 +436,7 @@ async function createSandbox(config: SandboxConfig): Promise<SandboxBackend> {
   try {
     await sandbox.commands.run(`mkdir -p ${WORKSPACE}`);
     await installCommandHelper(sandbox, config.yieldSeconds);
+    if (config.desktop) await installDesktopProgram(sandbox);
   } catch (error) {
     await sandbox.kill().catch(() => undefined);
     throw error;

@@ -1,3 +1,4 @@
+export { desktopPrompt } from "./desktop.ts";
 export { type CommandResult, executeStateOf, logPathOf, yieldPrompt } from "./process-manager.ts";
 export {
   type SandboxBackend,

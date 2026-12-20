@@ -35,11 +35,15 @@ export function runMetadata(
   mode: RunStart["mode"],
   trace: RunSpanRef | undefined,
 ): Omit<RunStart, "system_prompt" | "tool_definitions"> {
-  const { image, lifetimeSeconds, yieldSeconds, requestTimeoutSeconds } = config.sandbox;
+  const { image, entrypoint, env, desktop, lifetimeSeconds, yieldSeconds, requestTimeoutSeconds } =
+    config.sandbox;
   const model = config.model.provider === "scripted" ? "scripted" : config.model.name;
   const settings = {
     model: config.model.provider === "scripted" ? config.model : model,
     image,
+    entrypoint,
+    env,
+    desktop,
     lifetimeSeconds,
     yieldSeconds,
     requestTimeoutSeconds,

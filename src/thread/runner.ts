@@ -212,7 +212,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
         source: "harness",
         payload: {
           ...runMetadata(config, intent.kind, runTrace.ref),
-          system_prompt: systemPrompt(config.sandbox.yieldSeconds, gateway.servers()),
+          system_prompt: systemPrompt(config.sandbox, gateway.servers()),
           tool_definitions: toolDefinitions,
         },
       });
@@ -248,7 +248,7 @@ async function* drive(config: Config, intent: Intent): AsyncGenerator<RunEvent> 
       const agent = buildAgent({
         model: createModel(config.model),
         backend,
-        yieldSeconds: config.sandbox.yieldSeconds,
+        sandbox: config.sandbox,
         checkpointer,
         codeRuntime,
         intents,

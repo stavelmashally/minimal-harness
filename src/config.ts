@@ -54,6 +54,16 @@ const fileConfigSchema = z.strictObject({
     entrypoint: z.array(z.string().min(1)).min(1).optional(),
     // Environment variables of the sandbox, for settings that the image does not hold.
     env: z.record(z.string().min(1), z.string()).optional(),
+    // Computer use. The image must be the AIO Sandbox image or an image that is based on it.
+    // With this setting, each sandbox gets the `desktop` program, the system prompt names it,
+    // and the model sees the latest screenshots.
+    desktop: z
+      .strictObject({
+        // The model sees this number of the latest screenshots as images. Older ones stay as
+        // text with their path.
+        maxScreenshots: z.number().int().positive().default(3),
+      })
+      .optional(),
     lifetimeSeconds: z.number().int().positive(),
     yieldSeconds: z.number().int().positive().default(30),
     requestTimeoutSeconds: z.number().int().positive(),
