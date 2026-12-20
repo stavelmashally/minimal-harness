@@ -6,4 +6,10 @@ export {
   systemPrompt,
 } from "./agent.ts";
 export { createModel } from "./model.ts";
+export {
+  type ScreenshotRef,
+  type ScreenshotView,
+  screenshotRefs,
+  withScreenshots,
+} from "./screenshots.ts";
 export { CALL_LOG_ENV, type Script, scriptSchema } from "./scripted-model.ts";

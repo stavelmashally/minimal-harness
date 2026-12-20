@@ -32,6 +32,8 @@ export interface CliOptions {
   /** The sandbox lifetime in the configuration. The default is one hour. */
   lifetimeSeconds?: number;
   evalTimeoutSeconds?: number;
+  /** Use the AIO image and turn on the desktop. The value is `sandbox.desktop`. */
+  desktop?: { maxScreenshots?: number };
   /** The `toolServers` of the configuration. Each `tokenEnv` must be set in `env`. */
   toolServers?: readonly Record<string, unknown>[];
   /** Kill the process after this many milliseconds, so that a hang fails the test at once. */
@@ -62,7 +64,7 @@ function writeScriptedConfig(
     `import { defineConfig } from ${JSON.stringify(CONFIG_MODULE)};
 export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
-  sandbox: { image: "ubuntu:24.04", lifetimeSeconds: ${lifetimeSeconds}, yieldSeconds: ${yieldSeconds}, requestTimeoutSeconds: 300 },
+  sandbox: { image: ${options.desktop ? '"minimal-harness-sandbox:latest", entrypoint: ["/opt/gem/run.sh"], desktop: ' + JSON.stringify(options.desktop) + "," : '"ubuntu:24.04",'} lifetimeSeconds: ${lifetimeSeconds}, yieldSeconds: ${yieldSeconds}, requestTimeoutSeconds: 300 },
   limits: { maxModelCalls: ${options.maxModelCalls ?? 200}, modelAttempts: ${options.modelAttempts ?? 3}, retryBackoffMs: ${RETRY_BACKOFF_MS}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
   priceTable:${JSON.stringify(options.priceTable)},
   toolServers: ${JSON.stringify(options.toolServers ?? [])},

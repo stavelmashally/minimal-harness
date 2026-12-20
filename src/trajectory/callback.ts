@@ -7,6 +7,28 @@ import type { Config } from "../config.ts";
 import type { ModelCall } from "./events.ts";
 import type { Recorder } from "./store.ts";
 
+const IMAGE_BLOCKS = new Set(["image", "image_url"]);
+
+/**
+ * The message as the trajectory records it. A model request can hold images that exist only in
+ * that request, such as a screenshot. The text before an image names its file, so the record
+ * keeps that text and not the bytes.
+ */
+function recordable(message: BaseMessage): unknown {
+  const dict = message.toDict();
+  const content: unknown = dict.data.content;
+  if (!Array.isArray(content)) return dict;
+  return {
+    ...dict,
+    data: {
+      ...dict.data,
+      content: content.map((block) =>
+        IMAGE_BLOCKS.has(block?.type) ? { type: "text", text: "[image not recorded]" } : block,
+      ),
+    },
+  };
+}
+
 export class ModelRecorder extends BaseCallbackHandler {
   name = "trajectory";
   private readonly recorder: Recorder;
@@ -32,7 +54,7 @@ export class ModelRecorder extends BaseCallbackHandler {
       started: new Date(),
       attempt,
       parent,
-      input: (messages[0] ?? []).map((m) => m.toDict()),
+      input: (messages[0] ?? []).map(recordable),
     });
     this.finalAnswer = undefined;
   }

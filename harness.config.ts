@@ -6,6 +6,8 @@ export default defineConfig({
     image: "minimal-harness-sandbox:latest",
     // The AIO image starts its desktop and its API with this script.
     entrypoint: ["/opt/gem/run.sh"],
+    // Computer use: the `desktop` program, and the latest screenshots as images for the model.
+    desktop: {},
     lifetimeSeconds: 24 * 60 * 60,
     requestTimeoutSeconds: 300,
   },

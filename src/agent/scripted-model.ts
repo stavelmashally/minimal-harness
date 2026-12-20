@@ -25,6 +25,8 @@ const stepSchema = z
     expectTools: z.array(z.string()).optional(),
     expectInput: z.string().optional(),
     rejectInput: z.string().optional(),
+    /** The number of image blocks that the whole request must hold. */
+    expectImages: z.number().int().nonnegative().optional(),
     /** Texts that the system prompt must contain, and texts that it must not contain. */
     expectSystem: z.array(z.string()).optional(),
     rejectSystem: z.array(z.string()).optional(),
@@ -150,6 +152,16 @@ export class ScriptedChatModel extends BaseChatModel {
       throw new Error(
         `Step ${index} expected the user input not to contain "${step.rejectInput}".`,
       );
+    }
+    if (step.expectImages !== undefined) {
+      const images = messages.flatMap((message) =>
+        Array.isArray(message.content)
+          ? message.content.filter((block) => block.type === "image_url" || block.type === "image")
+          : [],
+      ).length;
+      if (images !== step.expectImages) {
+        throw new Error(`Step ${index} expected ${step.expectImages} images but got ${images}.`);
+      }
     }
     const system = messages
       .filter((message) => SystemMessage.isInstance(message))

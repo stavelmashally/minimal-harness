@@ -5,6 +5,7 @@ export {
   WORKSPACE,
   WORKSPACE_FILE_LIMIT_BYTES,
   WORKSPACE_RESET_NOTICE,
+  WorkspaceFileError,
   type WorkspaceFiles,
   acquireSandbox,
   connectSandbox,

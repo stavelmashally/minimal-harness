@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import type { HarnessModel } from "./model.ts";
+import { screenshotMiddleware } from "./screenshots.ts";
 import {
   desktopPrompt,
   yieldPrompt,
@@ -112,6 +113,9 @@ export function buildAgent(options: {
       }),
       modelCallLimitMiddleware({ runLimit: options.limits.maxModelCalls, exitBehavior: "error" }),
       workspaceResetMiddleware,
+      ...(options.sandbox.desktop
+        ? [screenshotMiddleware(options.backend, options.sandbox.desktop.maxScreenshots)]
+        : []),
       interruptionGuard(options.intents, {
         execute: () => INTERRUPTED_COMMAND,
         [EVAL_TOOL_NAME]: async ({ threadId, toolCallId }) =>
