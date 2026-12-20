@@ -9,6 +9,7 @@ export { createModel } from "./model.ts";
 export {
   type ScreenshotRef,
   type ScreenshotView,
+  screenshotMiddleware,
   screenshotRefs,
   withScreenshots,
 } from "./screenshots.ts";

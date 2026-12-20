@@ -3,8 +3,7 @@ import { execFileSync } from "node:child_process";
 import { afterEach, describe, test } from "node:test";
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import pg from "pg";
-import { screenshotRefs, systemPrompt } from "../src/agent/index.ts";
-import { screenshotMiddleware } from "../src/agent/screenshots.ts";
+import { screenshotMiddleware, screenshotRefs, systemPrompt } from "../src/agent/index.ts";
 import { WorkspaceFileError } from "../src/sandbox/index.ts";
 import { runCli } from "./helpers/cli.ts";
 import { destroyTrackedSandboxes, serviceEnv } from "./helpers/services.ts";
@@ -215,11 +214,18 @@ describe(
         assert.deepEqual(
           rows.filter((row) => row.png).map((row) => row.where_),
           [],
-          "no image bytes in the state or the trajectory",
+          "no image bytes in the state",
         );
       } finally {
         await pool.end();
       }
+
+      const { events, read } = await exported(run.threadId!);
+      const text =
+        events.map((event) => JSON.stringify(event)).join("\n") + read("trajectory.json");
+      assert.doesNotMatch(text, /iVBORw0KGgo/);
+      assert.match(text, /\[\[screenshot \/workspace\/\.desktop\/shot-1\.png\]\]/);
+      assert.match(text, /\[image not recorded\]/);
     });
   },
 );
