@@ -84,6 +84,9 @@ screenshot() {
   mkdir -p "$SHOT_DIR" || die "cannot make $SHOT_DIR"
   last=$(find "$SHOT_DIR" -maxdepth 1 -name 'shot-*.png' | sed 's/.*shot-\([0-9]*\)\.png/\1/' | sort -n | tail -n 1)
   n=$((${last:-0} + 1))
+  # The model can run two desktop commands at the same time. noclobber makes the creation of the
+  # file atomic, so each command gets its own number.
+  until (set -o noclobber && : >"$SHOT_DIR/shot-$n.png") 2>/dev/null; do n=$((n + 1)); done
   file=$SHOT_DIR/shot-$n.png
   headers=$(mktemp)
   curl -sf --max-time "$REQUEST_SECONDS" -H "$KEY_HEADER" -D "$headers" -o "$file" "$API/v1/browser/screenshot" ||

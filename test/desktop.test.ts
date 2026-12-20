@@ -75,6 +75,14 @@ describe("the desktop program", { skip: !hasAioImage() && `${IMAGE} is not the A
     assert.deepEqual(await pngOf(second[1]!), { width: 1280, height: 800 });
   });
 
+  test("screenshots that run at the same time get their own files", async () => {
+    const result = await backend.execute("for i in 1 2 3 4; do desktop screenshot & done; wait");
+    assert.equal(result.exitCode, 0, result.output);
+    const paths = [...result.output.matchAll(/^\[\[screenshot (\S+)\]\]$/gm)].map((m) => m[1]);
+    assert.equal(paths.length, 4, result.output);
+    assert.equal(new Set(paths).size, 4, `each screenshot has its own file:\n${result.output}`);
+  });
+
   test("--no-screenshot skips the screenshot", async () => {
     const result = await backend.execute("desktop --no-screenshot key Escape");
     assert.equal(result.exitCode, 0, result.output);
