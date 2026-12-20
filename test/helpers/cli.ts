@@ -64,7 +64,18 @@ function writeScriptedConfig(
     `import { defineConfig } from ${JSON.stringify(CONFIG_MODULE)};
 export default defineConfig({
   model: { provider: "scripted", script: "script.json" },
-  sandbox: { image: ${options.desktop ? '"minimal-harness-sandbox:latest", entrypoint: ["/opt/gem/run.sh"], desktop: ' + JSON.stringify(options.desktop) + "," : '"ubuntu:24.04",'} lifetimeSeconds: ${lifetimeSeconds}, yieldSeconds: ${yieldSeconds}, requestTimeoutSeconds: 300 },
+  sandbox: ${JSON.stringify({
+    ...(options.desktop
+      ? {
+          image: "minimal-harness-sandbox:latest",
+          entrypoint: ["/opt/gem/run.sh"],
+          desktop: options.desktop,
+        }
+      : { image: "ubuntu:24.04" }),
+    lifetimeSeconds,
+    yieldSeconds,
+    requestTimeoutSeconds: 300,
+  })},
   limits: { maxModelCalls: ${options.maxModelCalls ?? 200}, modelAttempts: ${options.modelAttempts ?? 3}, retryBackoffMs: ${RETRY_BACKOFF_MS}, evalTimeoutSeconds: ${evalTimeoutSeconds} },
   priceTable:${JSON.stringify(options.priceTable)},
   toolServers: ${JSON.stringify(options.toolServers ?? [])},

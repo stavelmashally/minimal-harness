@@ -16,8 +16,9 @@ export function screenshotRefs(messages: readonly BaseMessage[]): ScreenshotRef[
   const refs = new Map<string, ScreenshotRef>();
   for (const message of messages) {
     if (!ToolMessage.isInstance(message)) continue;
-    for (const [, path] of message.text.matchAll(MARKER)) {
-      if (!refs.has(path!)) refs.set(path!, { path: path!, toolCallId: message.tool_call_id });
+    for (const match of message.text.matchAll(MARKER)) {
+      const path = match[1]!;
+      if (!refs.has(path)) refs.set(path, { path, toolCallId: message.tool_call_id });
     }
   }
   return [...refs.values()];

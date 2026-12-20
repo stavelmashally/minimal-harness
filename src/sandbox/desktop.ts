@@ -19,5 +19,5 @@ export const desktopPrompt = (): string =>
     `Use the \`${DESKTOP_NAME}\` program through execute to see and control the desktop: \`${DESKTOP_NAME} screenshot\`, \`click X Y [left|right|middle|double]\`, \`move X Y\`, \`drag X1 Y1 X2 Y2\`, \`scroll DX DY\` (a positive DY scrolls down), \`type TEXT\`, \`key KEY\`, \`hotkey KEY1 KEY2\` (for example \`hotkey ctrl l\` selects the address bar), \`wait SECONDS\` and \`info\`. Each of these is a subcommand of \`${DESKTOP_NAME}\`.`,
     "Each action takes a screenshot when it ends, so do one action at a time and look at the result before the next action. A screenshot is a PNG file in /workspace/.desktop. The result of the command names it in a line that starts with [[screenshot.",
     "You see the latest screenshots as images. An older screenshot is only its path. Look at a screenshot before you choose a coordinate.",
-    `To skip the screenshot of an action, put --no-screenshot before the subcommand. The first call after the sandbox starts waits until the browser is ready.`,
+    "To skip the screenshot of an action, put --no-screenshot before the subcommand. The first call after the sandbox starts waits until the browser is ready.",
   ].join(" ");

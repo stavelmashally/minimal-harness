@@ -84,8 +84,7 @@ services:
   # Pulls the sandbox images that are missing, so that the first sandbox is not slow.
   # An image that is on the machine is not pulled, so a registry fault does not stop a run.
   # ubuntu:24.04 is the sandbox image of the tests and of examples/scripted.config.ts. The AIO
-  # image is the base of sandbox/Dockerfile. Keep its tag the same as in that file. The build
-  # would pull it too, but this step has a clear name and a clear error when the pull fails.
+  # image is the base of sandbox/Dockerfile. Keep its tag the same as in that file.
   sandbox-images:
     image: docker:29-cli
     restart: "no"
