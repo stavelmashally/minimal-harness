@@ -10,6 +10,9 @@ READY_SECONDS=${DESKTOP_READY_SECONDS:-60}
 # A window needs a moment to draw after an action, so the screenshot waits.
 SETTLE_SECONDS=${DESKTOP_SETTLE_SECONDS:-0.5}
 REQUEST_SECONDS=30
+# The harness gives each sandbox its own key. The API refuses a call with no key, so another
+# sandbox on the same network cannot use it.
+KEY_HEADER="X-AIO-API-Key: ${SANDBOX_API_KEY:-}"
 
 usage() {
   cat >&2 <<'USAGE'
@@ -52,7 +55,7 @@ is_integer() { [[ ${1:-} =~ ^-?[0-9]+$ ]]; }
 # starts is the one that waits. A later call finds the browser at once.
 wait_ready() {
   local deadline=$((SECONDS + READY_SECONDS))
-  until curl -sf --max-time 3 -o /dev/null "$API/v1/browser/info"; do
+  until curl -sf --max-time 3 -H "$KEY_HEADER" -o /dev/null "$API/v1/browser/info"; do
     [ "$SECONDS" -lt "$deadline" ] ||
       die "the desktop is not ready after $READY_SECONDS seconds. The browser or the API did not start."
     sleep 0.5
@@ -63,7 +66,7 @@ wait_ready() {
 act() {
   local body reply code
   body=$(mktemp)
-  code=$(curl -s --max-time "$REQUEST_SECONDS" -o "$body" -w '%{http_code}' \
+  code=$(curl -s --max-time "$REQUEST_SECONDS" -H "$KEY_HEADER" -o "$body" -w '%{http_code}' \
     -X POST "$API/v1/browser/actions" -H 'Content-Type: application/json' -d "$1") ||
     code=000
   reply=$(<"$body")
@@ -83,7 +86,7 @@ screenshot() {
   n=$((${last:-0} + 1))
   file=$SHOT_DIR/shot-$n.png
   headers=$(mktemp)
-  curl -sf --max-time "$REQUEST_SECONDS" -D "$headers" -o "$file" "$API/v1/browser/screenshot" ||
+  curl -sf --max-time "$REQUEST_SECONDS" -H "$KEY_HEADER" -D "$headers" -o "$file" "$API/v1/browser/screenshot" ||
     die "the screenshot failed. The API did not answer with an image."
   [ "$(head -c 4 "$file" | tail -c 3)" = PNG ] || die "the screenshot is not a PNG file."
   width=$(grep -i '^x-screen-width:' "$headers" | tr -dc '0-9')
@@ -158,7 +161,7 @@ case $command in
     exit 0
     ;;
   info)
-    curl -sf --max-time "$REQUEST_SECONDS" "$API/v1/browser/info" || die "the API did not answer."
+    curl -sf --max-time "$REQUEST_SECONDS" -H "$KEY_HEADER" "$API/v1/browser/info" || die "the API did not answer."
     echo
     exit 0
     ;;

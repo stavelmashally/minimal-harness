@@ -19,4 +19,12 @@ ENV DISPLAY_WIDTH=1280 \
 # profile of Docker, and OpenSandbox gives the sandbox 64 MB of /dev/shm. Chromium needs two
 # flags then: --no-sandbox, because the user namespaces of its own sandbox are not allowed,
 # and --disable-dev-shm-usage, because the shared memory is small.
+# The harness uses the desktop API only. JupyterLab and code-server are other ways to run code,
+# so they stay off. The harness sets SANDBOX_API_KEY for each sandbox, and AIO then refuses a
+# call to its port 8080 with no key. Its other ports, which are CDP, VNC and the internal
+# servers, listen on 127.0.0.1 only. The AIO proxy on port 8080 carries CDP and VNC to the
+# outside, and it needs the key too.
+ENV DISABLE_JUPYTER=true \
+    DISABLE_CODE_SERVER=true
+
 ENV BROWSER_EXTRA_ARGS="--no-sandbox --disable-dev-shm-usage"

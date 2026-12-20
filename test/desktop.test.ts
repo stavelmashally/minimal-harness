@@ -25,23 +25,31 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 
 describe("the desktop program", { skip: !hasAioImage() && `${IMAGE} is not the AIO image` }, () => {
   let backend: SandboxBackend;
+  let other: SandboxBackend;
+
+  const create = async () =>
+    (
+      await acquireSandbox(
+        {
+          image: IMAGE,
+          entrypoint: [AIO_ENTRYPOINT],
+          desktop: { maxScreenshots: 3 },
+          domain: serviceEnv.OPENSANDBOX_DOMAIN,
+          apiKey: serviceEnv.OPENSANDBOX_API_KEY,
+          lifetimeSeconds: 900,
+          yieldSeconds: 30,
+          requestTimeoutSeconds: 60,
+        },
+        undefined,
+      )
+    ).backend;
 
   before(async () => {
-    ({ backend } = await acquireSandbox(
-      {
-        image: IMAGE,
-        entrypoint: [AIO_ENTRYPOINT],
-        desktop: { maxScreenshots: 3 },
-        domain: serviceEnv.OPENSANDBOX_DOMAIN,
-        apiKey: serviceEnv.OPENSANDBOX_API_KEY,
-        lifetimeSeconds: 900,
-        yieldSeconds: 30,
-        requestTimeoutSeconds: 60,
-      },
-      undefined,
-    ));
+    [backend, other] = await Promise.all([create(), create()]);
   });
-  after(() => backend?.destroy());
+  after(async () => {
+    await Promise.all([backend?.destroy(), other?.destroy()]);
+  });
 
   async function pngOf(path: string): Promise<{ width: number; height: number }> {
     const [file] = await backend.downloadFiles([path]);
@@ -81,5 +89,29 @@ describe("the desktop program", { skip: !hasAioImage() && `${IMAGE} is not the A
     const unknown = await backend.execute("desktop dance");
     assert.equal(unknown.exitCode, 2);
     assert.match(unknown.output, /Usage: desktop/);
+  });
+
+  test("another sandbox on the network cannot use the AIO API of this sandbox", async () => {
+    const address = (await other.execute("hostname -i")).output.trim().split(/\s+/)[0];
+    assert.match(address ?? "", /^\d+\.\d+\.\d+\.\d+$/);
+    // The first call makes sure that the API of the other sandbox is up.
+    const ready = await other.execute("desktop screenshot");
+    assert.equal(ready.exitCode, 0, ready.output);
+
+    for (const path of ["/v1/sandbox", "/v1/browser/screenshot", "/health"]) {
+      const result = await backend.execute(
+        `curl -s -m 5 -o /dev/null -w '%{http_code}' http://${address}:8080${path}`,
+      );
+      assert.match(result.output.trim(), /^(401|403|000)$/, `${path} answers: ${result.output}`);
+    }
+    // A wrong key is refused as well.
+    const wrong = await backend.execute(
+      `curl -s -m 5 -o /dev/null -w '%{http_code}' -H 'X-AIO-API-Key: wrong' http://${address}:8080/v1/sandbox`,
+    );
+    assert.match(wrong.output.trim(), /^(401|403)$/);
+
+    // The sandbox itself still works with its own key.
+    const own = await other.execute("desktop screenshot");
+    assert.equal(own.exitCode, 0, own.output);
   });
 });
